@@ -1,10 +1,18 @@
-// Préchargement de l'app de bureau : signale au site qu'il tourne dans l'app (aucun accès au système exposé)
+// Préchargement de l'app de bureau : signale au site qu'il tourne dans l'app (seul accès au système : démarrer le live dans OBS)
 // et réduit les pages publiques à l'écran de connexion seul (pas de landing dans l'app).
 const { contextBridge, ipcRenderer } = require("electron");
 
 // Version réelle de l'app, transmise par le processus principal (plus de numéro écrit en dur)
 const arg = (name) => (process.argv.find((a) => a.startsWith(`--${name}=`)) || "").split("=")[1] || "";
-contextBridge.exposeInMainWorld("carthagoDesktop", { version: arg("cd-version"), platform: process.platform });
+contextBridge.exposeInMainWorld("carthagoDesktop", {
+  version: arg("cd-version"),
+  platform: process.platform,
+  // « Lancer mon live » : ouvre OBS si besoin et démarre le stream (le processus principal n'accepte que le site de l'agence)
+  obs: {
+    startStream: () => ipcRenderer.invoke("obs:start"),
+    setPassword: (pw) => ipcRenderer.invoke("obs:password", String(pw || "")),
+  },
+});
 
 const LOGIN = "https://carthagomanagement.fr/login?connexion=1";
 

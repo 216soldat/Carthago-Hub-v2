@@ -9,6 +9,7 @@ const {
 const path = require("node:path");
 const fs = require("node:fs");
 const { pathToFileURL } = require("node:url");
+const obs = require("./obs");
 
 const ORIGIN = "https://carthagomanagement.fr";
 const START = `${ORIGIN}/login?connexion=1`;
@@ -689,6 +690,16 @@ function createWindow({ hidden = false } = {}) {
 }
 
 /* ---------- Échanges avec la barre de titre ---------- */
+/* ---------- OBS : « Lancer mon live » du portail ---------- */
+// Seulement depuis le site de l'agence affiché dans l'app (jamais depuis une autre page)
+const fromSite = (e) => site && !site.isDestroyed() && e.sender === site && isInternal(site.getURL());
+ipcMain.handle("obs:start", async (e) => (fromSite(e) ? obs.startStream() : { ok: false, message: "Refusé" }));
+ipcMain.handle("obs:password", async (e, pw) => {
+  if (!fromSite(e)) return false;
+  obs.setPassword(typeof pw === "string" ? pw : "");
+  return true;
+});
+
 ipcMain.on("shell:nav", (e, action) => {
   if (!fromShell(e) || !site) return;
   if (action === "back") site.navigationHistory.goBack();
