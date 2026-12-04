@@ -1,0 +1,37 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+<meta charset="utf-8" />
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; style-src 'unsafe-inline'; script-src 'unsafe-inline'" />
+<title>Carthago CRM · Hors ligne</title>
+<style>
+  :root { color-scheme: light dark; }
+  body { margin: 0; height: 100vh; display: grid; place-items: center; font: 15px/1.5 "Segoe UI", system-ui, sans-serif; background: #F8FAFC; color: #0F172A; }
+  @media (prefers-color-scheme: dark) { body { background: #0C0C0E; color: #F1F5F9; } .card { background: #16161A !important; border-color: #2A2A30 !important; } p { color: #A1A1AA !important; } }
+  .card { width: min(420px, 90vw); padding: 32px; border: 1px solid #E2E8F0; border-radius: 12px; background: #fff; text-align: center; }
+  .mark { width: 48px; height: 48px; margin: 0 auto 16px; border-radius: 12px; background: #0C0C0E; display: grid; place-items: center; }
+  h1 { margin: 0 0 6px; font-size: 18px; }
+  p { margin: 0 0 20px; color: #64748B; }
+  button { height: 38px; padding: 0 18px; border: 0; border-radius: 999px; background: #FFD43B; color: #0C0C0E; font: 600 14px "Segoe UI", sans-serif; cursor: pointer; }
+  small { display: block; margin-top: 14px; color: #94A3B8; }
+</style>
+</head>
+<body>
+  <div class="card" role="alert">
+    <div class="mark"><svg viewBox="0 0 64 64" width="30" height="30"><g transform="translate(12.56 18.5) scale(0.0853)"><path d="M457 0 L397 73 L196 73 C160 73 134 86 116 110 L96 138 C84 156 82 176 88 194 C98 226 126 245 166 245 L414 245 L342 317 L126 317 C58 317 6 280 1 226 C-1 204 6 184 18 166 L74 42 C92 15 116 0 154 0 Z" fill="#FFD43B"/></g></svg></div>
+    <h1>Pas de connexion</h1>
+    <p>Le CRM n'est pas joignable pour l'instant. Vérifie ta connexion Internet.</p>
+    <button id="retry">Réessayer</button>
+    <small id="count">Nouvel essai automatique dans 10 s</small>
+  </div>
+<script>
+  const target = new URLSearchParams(location.search).get("retour") || "https://carthagomanagement.fr/login?connexion=1";
+  const safe = target.startsWith("https://carthagomanagement.fr/") ? target : "https://carthagomanagement.fr/login?connexion=1";
+  const go = () => location.replace(safe);
+  document.getElementById("retry").onclick = go;
+  let n = 10;
+  setInterval(() => { n -= 1; if (n <= 0) go(); else document.getElementById("count").textContent = `Nouvel essai automatique dans ${n} s`; }, 1000);
+  addEventListener("online", go);
+</script>
+</body>
+</html>

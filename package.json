@@ -1,0 +1,48 @@
+{
+  "name": "carthago-crm",
+  "productName": "Carthago CRM",
+  "version": "1.3.0",
+  "description": "Application de bureau du CRM Carthago (CRM Talents et CRM Pro)",
+  "author": "Carthago Management",
+  "main": "main.js",
+  "private": true,
+  "scripts": {
+    "start": "electron .",
+    "dist": "electron-builder --win nsis"
+  },
+  "build": {
+    "appId": "fr.carthagomanagement.crm",
+    "productName": "Carthago CRM",
+    "copyright": "Carthago Management",
+    "directories": {
+      "output": "dist",
+      "buildResources": "build"
+    },
+    "files": [
+      "main.js",
+      "preload.js",
+      "offline.html",
+      "build/icon.png"
+    ],
+    "win": {
+      "target": "nsis",
+      "icon": "build/icon.png"
+    },
+    "nsis": {
+      "oneClick": false,
+      "perMachine": false,
+      "allowToChangeInstallationDirectory": true,
+      "createDesktopShortcut": true,
+      "createStartMenuShortcut": true,
+      "shortcutName": "Carthago CRM",
+      "artifactName": "Carthago-CRM-Setup-${version}.${ext}"
+    }
+  },
+  "devDependencies": {
+    "electron": "^45.6.1",
+    "electron-builder": "^26.18.0"
+  },
+  "dependencies": {
+    "electron-updater": "^6.8.11"
+  }
+}
