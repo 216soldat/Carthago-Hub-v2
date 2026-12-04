@@ -24,6 +24,8 @@ const ZOOMS = [0.5, 0.67, 0.75, 0.8, 0.9, 1, 1.1, 1.25, 1.5, 1.75, 2];
 const JUMP_PAGES = [{ title: "Accueil du CRM", page: "/login?connexion=1" }];
 
 app.setAppUserModelId("fr.carthagomanagement.crm"); // notifications Windows au nom de l'app
+// En développement (npm start) : dossier de données à part, pour ne pas toucher à l'app installée
+if (!app.isPackaged) app.setPath("userData", path.join(app.getPath("appData"), "Carthago CRM (dev)"));
 
 /* ---------- Journal (dépannage) : %APPDATA%\Carthago CRM\journaux ---------- */
 const LOG_DIR = () => path.join(app.getPath("userData"), "journaux");
