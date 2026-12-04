@@ -1,0 +1,93 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+<meta charset="utf-8" />
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; style-src 'unsafe-inline'; script-src 'self'; img-src 'self' data:" />
+<title>Carthago CRM</title>
+<style>
+  :root {
+    --bar: #0C0C0E; --ink: #E4E4E7; --mute: #8A8A93; --line: #232329; --hover: #1C1C21; --accent: #FFD43B;
+    --tb: 36px; --controls: 138px;
+  }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; height: 100%; background: var(--bar); color: var(--ink); font: 13px/1 "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif; overflow: hidden; user-select: none; }
+  button { font: inherit; color: inherit; }
+
+  /* ---------- Barre de titre ---------- */
+  .bar { position: fixed; inset: 0 0 auto 0; height: var(--tb); display: flex; align-items: center; gap: 2px; padding: 0 var(--controls) 0 8px; -webkit-app-region: drag; border-bottom: 1px solid var(--line); }
+  .bar > * { -webkit-app-region: no-drag; }
+  .bar .drag { -webkit-app-region: drag; flex: 1; min-width: 24px; height: 100%; }
+  .mark { width: 22px; height: 22px; margin-right: 6px; flex: none; -webkit-app-region: drag; }
+  .ib { width: 30px; height: 26px; display: grid; place-items: center; border: 0; border-radius: 6px; background: none; cursor: default; color: var(--ink); }
+  .ib:hover:not(:disabled) { background: var(--hover); }
+  .ib:active:not(:disabled) { background: #26262C; }
+  .ib:disabled { color: #4A4A52; }
+  .ib svg { width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-width: 1.7; stroke-linecap: round; stroke-linejoin: round; }
+  .title { margin-left: 10px; color: var(--mute); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 38vw; -webkit-app-region: drag; }
+  .title b { color: var(--ink); font-weight: 600; }
+  .chip { height: 24px; padding: 0 9px; display: none; align-items: center; gap: 6px; border: 1px solid var(--line); border-radius: 6px; background: none; color: var(--mute); cursor: default; white-space: nowrap; }
+  .chip:hover { background: var(--hover); color: var(--ink); }
+  .chip.on { display: inline-flex; }
+  .chip.offline { color: #FCA5A5; border-color: #4C1D1D; }
+  .chip .dl { max-width: 160px; overflow: hidden; text-overflow: ellipsis; }
+
+  /* Recherche dans la page */
+  .find { display: none; align-items: center; gap: 2px; height: 26px; padding: 0 2px 0 8px; border: 1px solid #3A3A42; border-radius: 6px; background: #141418; }
+  .find.on { display: flex; }
+  .find input { width: 200px; border: 0; outline: 0; background: none; color: var(--ink); font: inherit; }
+  .find input::placeholder { color: #5E5E66; }
+  .find .n { min-width: 44px; text-align: right; color: var(--mute); font-variant-numeric: tabular-nums; padding-right: 4px; }
+  .find .ib { width: 24px; height: 22px; }
+  .find .ib svg { width: 14px; height: 14px; }
+
+  /* Barre de chargement */
+  .progress { position: fixed; left: 0; right: 0; top: calc(var(--tb) - 2px); height: 2px; overflow: hidden; opacity: 0; transition: opacity .2s; pointer-events: none; }
+  .progress.on { opacity: 1; }
+  .progress::before { content: ""; position: absolute; top: 0; bottom: 0; width: 30%; background: var(--accent); animation: run 1.1s ease-in-out infinite; }
+  @keyframes run { from { left: -30%; } to { left: 100%; } }
+
+  /* ---------- Écran de chargement (visible tant que le CRM n'est pas prêt) ---------- */
+  .splash { position: fixed; inset: var(--tb) 0 0 0; display: grid; place-items: center; background: var(--bar); }
+  .splash .in { display: grid; justify-items: center; gap: 18px; }
+  .splash svg { width: 64px; height: 64px; }
+  .splash p { margin: 0; color: var(--mute); font-size: 13px; letter-spacing: .02em; }
+  .splash .track { width: 140px; height: 2px; background: var(--line); overflow: hidden; position: relative; }
+  .splash .track::before { content: ""; position: absolute; inset: 0 auto 0 0; width: 40%; background: var(--accent); animation: run 1.2s ease-in-out infinite; }
+  body.full .bar, body.full .progress { display: none; }
+  body.full .splash { inset: 0; }
+  @media (prefers-reduced-motion: reduce) { .progress::before, .splash .track::before { animation-duration: 3s; } }
+</style>
+</head>
+<body>
+  <header class="bar">
+    <svg class="mark" viewBox="0 0 64 64" aria-hidden="true"><rect width="64" height="64" rx="14" fill="#18181C"/><g transform="translate(12.56 18.5) scale(0.0853)"><path d="M457 0 L397 73 L196 73 C160 73 134 86 116 110 L96 138 C84 156 82 176 88 194 C98 226 126 245 166 245 L414 245 L342 317 L126 317 C58 317 6 280 1 226 C-1 204 6 184 18 166 L74 42 C92 15 116 0 154 0 Z" fill="#FFD43B"/></g></svg>
+    <button class="ib" id="back" title="Précédent (Alt+←)" disabled><svg viewBox="0 0 16 16"><path d="M10 3 5 8l5 5"/></svg></button>
+    <button class="ib" id="fwd" title="Suivant (Alt+→)" disabled><svg viewBox="0 0 16 16"><path d="m6 3 5 5-5 5"/></svg></button>
+    <button class="ib" id="reload" title="Recharger (F5)"><svg viewBox="0 0 16 16"><path d="M13 8a5 5 0 1 1-1.6-3.7M13 2.5v3h-3"/></svg></button>
+    <button class="ib" id="home" title="Accueil (Alt+Début)"><svg viewBox="0 0 16 16"><path d="M2.5 7.5 8 3l5.5 4.5M4 6.5V13h8V6.5"/></svg></button>
+    <div class="title" id="title"><b>Carthago CRM</b></div>
+    <div class="drag"></div>
+    <div class="find" id="find">
+      <input id="q" placeholder="Rechercher dans la page" spellcheck="false" />
+      <span class="n" id="n"></span>
+      <button class="ib" id="prev" title="Précédent (Maj+Entrée)"><svg viewBox="0 0 16 16"><path d="m4 10 4-4 4 4"/></svg></button>
+      <button class="ib" id="next" title="Suivant (Entrée)"><svg viewBox="0 0 16 16"><path d="m4 6 4 4 4-4"/></svg></button>
+      <button class="ib" id="fclose" title="Fermer (Échap)"><svg viewBox="0 0 16 16"><path d="m4 4 8 8M12 4l-8 8"/></svg></button>
+    </div>
+    <button class="chip" id="offline" title="Pas de connexion Internet"><span>Hors ligne</span></button>
+    <button class="chip" id="dl" title="Ouvrir le fichier (clic droit : afficher dans le dossier)"><svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M8 2v9m-4-4 4 4 4-4M3 14h10"/></svg><span class="dl" id="dlname"></span></button>
+    <button class="chip" id="zoom" title="Revenir à la taille normale (Ctrl+0)"></button>
+    <button class="ib" id="menu" title="Menu"><svg viewBox="0 0 16 16"><path d="M3 4.5h10M3 8h10M3 11.5h10"/></svg></button>
+  </header>
+  <div class="progress" id="progress"></div>
+
+  <div class="splash" id="splash">
+    <div class="in">
+      <svg viewBox="0 0 64 64" aria-hidden="true"><rect width="64" height="64" rx="14" fill="#18181C"/><g transform="translate(12.56 18.5) scale(0.0853)"><path d="M457 0 L397 73 L196 73 C160 73 134 86 116 110 L96 138 C84 156 82 176 88 194 C98 226 126 245 166 245 L414 245 L342 317 L126 317 C58 317 6 280 1 226 C-1 204 6 184 18 166 L74 42 C92 15 116 0 154 0 Z" fill="#FFD43B"/></g></svg>
+      <div class="track"></div>
+      <p>Ouverture du CRM…</p>
+    </div>
+  </div>
+  <script src="shell.js"></script>
+</body>
+</html>

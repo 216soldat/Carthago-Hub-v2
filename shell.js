@@ -1,0 +1,109 @@
+// Barre de titre de l'app : navigation, recherche dans la page, téléchargements, zoom, écran de chargement.
+// Tout passe par window.shell (shell-preload.js) : aucune API système n'est accessible ici.
+const $ = (id) => document.getElementById(id);
+const api = window.shell;
+
+$("back").onclick = () => api.send("nav", "back");
+$("fwd").onclick = () => api.send("nav", "forward");
+$("reload").onclick = () => api.send("nav", "reload");
+$("home").onclick = () => api.send("nav", "home");
+$("menu").onclick = () => {
+  const r = $("menu").getBoundingClientRect();
+  api.send("menu", { x: Math.round(r.left), y: Math.round(r.bottom + 4) });
+};
+$("zoom").onclick = () => api.send("zoom", "reset");
+$("dl").onclick = () => api.send("download", "open");
+$("dl").oncontextmenu = (e) => {
+  e.preventDefault();
+  api.send("download", "folder");
+};
+$("offline").onclick = () => api.send("nav", "reload");
+
+/* ---------- État de la page ---------- */
+api.on("state", (s) => {
+  $("back").disabled = !s.canBack;
+  $("fwd").disabled = !s.canForward;
+  $("progress").classList.toggle("on", !!s.loading);
+  $("offline").classList.toggle("on", s.online === false);
+  $("offline").classList.toggle("offline", s.online === false);
+  const t = (s.title || "").replace(/\s*[·|–-]\s*Carthago.*$/i, "").trim();
+  $("title").innerHTML = "";
+  const b = document.createElement("b");
+  b.textContent = "Carthago CRM";
+  $("title").append(b);
+  if (t && !/^carthago/i.test(t)) $("title").append(document.createTextNode("  ·  " + t));
+  document.title = t ? `${t} · Carthago CRM` : "Carthago CRM";
+});
+api.on("ready", () => $("splash").remove());
+api.on("fullscreen", (on) => document.body.classList.toggle("full", on));
+api.on("zoom", (pct) => {
+  $("zoom").textContent = `${pct} %`;
+  $("zoom").classList.toggle("on", pct !== 100);
+});
+
+/* ---------- Téléchargements ---------- */
+let dlTimer = null;
+api.on("download", (d) => {
+  clearTimeout(dlTimer);
+  const chip = $("dl");
+  chip.classList.add("on");
+  $("dlname").textContent = d.state === "progressing" ? `${d.name} · ${d.percent ?? "…"} %` : d.state === "completed" ? d.name : `${d.name} · échec`;
+  chip.title = d.state === "completed" ? "Ouvrir le fichier (clic droit : afficher dans le dossier)" : d.name;
+  if (d.state !== "progressing") dlTimer = setTimeout(() => chip.classList.remove("on"), 20000);
+});
+
+/* ---------- Recherche dans la page (Ctrl+F) ---------- */
+const q = $("q");
+let last = "";
+const find = (forward = true, findNext = true) => {
+  const text = q.value;
+  if (!text) {
+    $("n").textContent = "";
+    return api.send("find", null);
+  }
+  api.send("find", { text, forward, again: findNext && text === last });
+  last = text;
+};
+api.on("find-open", (selected) => {
+  $("find").classList.add("on");
+  if (selected) q.value = selected;
+  q.focus();
+  q.select();
+  if (q.value) find(true, false);
+});
+api.on("find-result", (r) => {
+  $("n").textContent = r.matches ? `${r.active}/${r.matches}` : q.value ? "0/0" : "";
+});
+const closeFind = () => {
+  $("find").classList.remove("on");
+  $("n").textContent = "";
+  last = "";
+  api.send("find", null);
+  api.send("focus-site");
+};
+api.on("find-close", closeFind);
+q.addEventListener("input", () => find(true, false));
+q.addEventListener("keydown", (e) => {
+  if (e.key === "Enter") find(!e.shiftKey, true);
+  else if (e.key === "Escape") closeFind();
+});
+$("next").onclick = () => find(true, true);
+$("prev").onclick = () => find(false, true);
+$("fclose").onclick = closeFind;
+
+/* ---------- Pastille de la barre des tâches : dessinée ici, envoyée à Windows ---------- */
+api.on("make-badge", (count) => {
+  const c = document.createElement("canvas");
+  c.width = c.height = 32;
+  const g = c.getContext("2d");
+  g.fillStyle = "#E11D48";
+  g.beginPath();
+  g.arc(16, 16, 15, 0, Math.PI * 2);
+  g.fill();
+  g.fillStyle = "#FFFFFF";
+  g.font = `700 ${count > 9 ? 16 : 20}px "Segoe UI", sans-serif`;
+  g.textAlign = "center";
+  g.textBaseline = "middle";
+  g.fillText(count > 99 ? "99+" : String(count), 16, 17);
+  api.send("badge", { count, image: c.toDataURL("image/png") });
+});

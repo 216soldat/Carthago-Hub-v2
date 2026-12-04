@@ -1,23 +1,53 @@
 // Carthago CRM : application de bureau Windows du CRM en ligne (CRM Talents et CRM Pro).
-// Une fenêtre dédiée sur carthagomanagement.fr, session gardée entre deux lancements, liens externes
-// ouverts dans le navigateur, page hors ligne avec nouvel essai automatique, une seule instance à la fois.
-const { app, BrowserWindow, Menu, Notification, shell, session, nativeTheme, net } = require("electron");
+// Une fenêtre avec sa propre barre de titre (shell.html) et, en dessous, le site carthagomanagement.fr.
+// Session gardée entre deux lancements, liens externes ouverts dans le navigateur, page hors ligne,
+// une seule instance, icône près de l'heure, notifications Windows, mises à jour automatiques.
+const {
+  app, BrowserWindow, WebContentsView, Menu, Tray, Notification, shell, session, nativeTheme, net, screen,
+  ipcMain, dialog, clipboard, nativeImage,
+} = require("electron");
 const path = require("node:path");
 const fs = require("node:fs");
+const { pathToFileURL } = require("node:url");
 
 const ORIGIN = "https://carthagomanagement.fr";
 const START = `${ORIGIN}/login?connexion=1`;
-const STATE = () => path.join(app.getPath("userData"), "fenetre.json");
+const PARTITION = "persist:carthago";
+const PROTOCOL = "carthago"; // liens carthago://chemin/de/la/page
+const TB = 36; // hauteur de la barre de titre
+const ICON = path.join(__dirname, "build", "icon.png");
+const TRAY_ICON = path.join(__dirname, "build", "icon.ico");
+const OFFLINE = path.join(__dirname, "offline.html");
+const OFFLINE_URL = pathToFileURL(OFFLINE).href;
+const ZOOMS = [0.5, 0.67, 0.75, 0.8, 0.9, 1, 1.1, 1.25, 1.5, 1.75, 2];
+// Raccourcis du clic droit sur l'icône de la barre des tâches (chemins du site)
+const JUMP_PAGES = [{ title: "Accueil du CRM", page: "/login?connexion=1" }];
 
 app.setAppUserModelId("fr.carthagomanagement.crm"); // notifications Windows au nom de l'app
 
-let win = null;
+/* ---------- Journal (dépannage) : %APPDATA%\Carthago CRM\journaux ---------- */
+const LOG_DIR = () => path.join(app.getPath("userData"), "journaux");
+function log(...parts) {
+  try {
+    fs.mkdirSync(LOG_DIR(), { recursive: true });
+    const file = path.join(LOG_DIR(), "carthago-crm.log");
+    try {
+      if (fs.statSync(file).size > 1_000_000) fs.renameSync(file, path.join(LOG_DIR(), "carthago-crm.ancien.log"));
+    } catch {}
+    const line = parts.map((p) => (p instanceof Error ? p.stack : typeof p === "string" ? p : JSON.stringify(p))).join(" ");
+    fs.appendFileSync(file, `[${new Date().toISOString()}] ${line}\n`);
+  } catch {}
+}
+process.on("uncaughtException", (e) => log("Erreur", e));
+process.on("unhandledRejection", (e) => log("Erreur", e));
 
-/* ---------- Notifications Windows ----------
-   Une app de bureau n'a pas de service de push : l'app relève elle-même la cloche du compte connecté
-   (/api/push/latest, avec la session de l'app) toutes les 30 s et affiche une notification quand elle change. */
+/* ---------- Une seule fenêtre : relancer l'app ramène celle qui est ouverte ---------- */
+const primary = app.requestSingleInstanceLock();
+if (!primary) app.exit(0);
+
+/* ---------- Préférences ---------- */
 const PREFS = () => path.join(app.getPath("userData"), "preferences.json");
-let prefs = { notifications: true };
+let prefs = { notifications: true, trayOnClose: true, trayHintShown: false, zoom: 1 };
 try {
   prefs = { ...prefs, ...JSON.parse(fs.readFileSync(PREFS(), "utf8")) };
 } catch {}
@@ -26,44 +56,9 @@ const savePrefs = () => {
     fs.writeFileSync(PREFS(), JSON.stringify(prefs));
   } catch {}
 };
-let lastSeen = null; // signature de la dernière notification connue (null = pas encore relevée)
 
-async function pollBell() {
-  if (!prefs.notifications || !Notification.isSupported()) return;
-  try {
-    const res = await session.fromPartition("persist:carthago").fetch(`${ORIGIN}/api/push/latest`, { cache: "no-store" });
-    if (!res.ok) return; // pas connecté : rien à afficher
-    const n = await res.json();
-    if (!n || !n.count) {
-      lastSeen = "";
-      return;
-    }
-    const sig = `${n.title}|${n.body}|${n.url}`;
-    const first = lastSeen === null;
-    if (sig === lastSeen) return;
-    lastSeen = sig;
-    if (first) return; // au lancement : on ne ressort pas l'ancienne notification
-    const note = new Notification({ title: n.title || "Carthago CRM", body: n.body || "Du nouveau dans ton espace.", icon: path.join(__dirname, "build", "icon.png") });
-    note.on("click", () => {
-      if (!win) createWindow();
-      if (win.isMinimized()) win.restore();
-      win.show();
-      win.focus();
-      if (n.url && n.url.startsWith("/")) win.loadURL(ORIGIN + n.url);
-    });
-    note.show();
-    if (win && !win.isFocused()) win.flashFrame(true);
-  } catch {}
-}
-
-// Une seule fenêtre : relancer l'app ramène celle qui est ouverte
-if (!app.requestSingleInstanceLock()) app.quit();
-app.on("second-instance", () => {
-  if (!win) return;
-  if (win.isMinimized()) win.restore();
-  win.focus();
-});
-
+/* ---------- Position de la fenêtre et dernière page ---------- */
+const STATE = () => path.join(app.getPath("userData"), "fenetre.json");
 function loadState() {
   try {
     return JSON.parse(fs.readFileSync(STATE(), "utf8"));
@@ -71,7 +66,6 @@ function loadState() {
     return { width: 1440, height: 900, maximized: true };
   }
 }
-// Dernière page de l'espace connecté : rouverte au lancement sans Internet (version gardée par le site)
 let lastUrl = loadState().lastUrl || null;
 function rememberPage(url) {
   try {
@@ -79,12 +73,41 @@ function rememberPage(url) {
     if (u.origin === ORIGIN && u.pathname !== "/" && !u.pathname.startsWith("/login") && !u.pathname.startsWith("/api/")) lastUrl = url;
   } catch {}
 }
+
+let win = null; // fenêtre (barre de titre)
+let view = null; // le site, sous la barre de titre
+let site = null; // view.webContents
+let tray = null;
+let quitting = false;
+let pendingMaximize = false;
+let siteReady = false;
+
 function saveState() {
-  if (!win) return;
+  if (!win || win.isDestroyed()) return;
   const b = win.getNormalBounds();
   try {
-    fs.writeFileSync(STATE(), JSON.stringify({ ...b, maximized: win.isMaximized(), lastUrl }));
+    fs.writeFileSync(STATE(), JSON.stringify({ ...b, maximized: win.isMaximized() || pendingMaximize, lastUrl }));
   } catch {}
+}
+// Enregistrée une fois le déplacement terminé, pas à chaque pixel
+let saveTimer = null;
+const saveStateSoon = () => {
+  clearTimeout(saveTimer);
+  saveTimer = setTimeout(saveState, 600);
+};
+
+// Fenêtre fermée sur un écran débranché depuis : on la ramène sur un écran visible
+function placement(s) {
+  const width = s.width || 1440;
+  const height = s.height || 900;
+  if (s.x == null || s.y == null) return { width, height };
+  const wa = screen.getDisplayMatching({ x: s.x, y: s.y, width, height }).workArea;
+  const overlapX = Math.min(s.x + width, wa.x + wa.width) - Math.max(s.x, wa.x);
+  const overlapY = Math.min(s.y + height, wa.y + wa.height) - Math.max(s.y, wa.y);
+  const w = Math.min(width, wa.width);
+  const h = Math.min(height, wa.height);
+  if (overlapX < 120 || overlapY < 60) return { width: w, height: h }; // Windows la centre
+  return { x: s.x, y: s.y, width: w, height: h };
 }
 
 const isInternal = (url) => {
@@ -94,121 +117,689 @@ const isInternal = (url) => {
     return false;
   }
 };
+const toShell = (channel, data) => win && !win.isDestroyed() && win.webContents.send(`shell:${channel}`, data);
+const fromShell = (e) => win && !win.isDestroyed() && e.sender === win.webContents;
 
-function showOffline(target) {
-  win.loadFile(path.join(__dirname, "offline.html"), { query: { retour: target || START } });
+/* ---------- Notifications ---------- */
+const liveNotes = new Set(); // gardées en mémoire, sinon le clic est perdu
+function notify(title, body, onClick) {
+  if (!Notification.isSupported()) return;
+  const note = new Notification({ title, body, icon: ICON });
+  liveNotes.add(note);
+  const drop = () => liveNotes.delete(note);
+  note.on("click", () => {
+    drop();
+    onClick ? onClick() : showWindow();
+  });
+  note.on("close", drop);
+  setTimeout(drop, 10 * 60 * 1000);
+  note.show();
 }
 
-function createWindow() {
+function showWindow() {
+  if (!win) createWindow();
+  if (win.isMinimized()) win.restore();
+  if (!win.isVisible()) {
+    if (pendingMaximize) {
+      pendingMaximize = false;
+      win.maximize();
+    }
+    win.show();
+  }
+  win.focus();
+}
+
+function openPage(url) {
+  showWindow();
+  if (site && url) site.loadURL(url);
+}
+
+/* ---------- Cloche du CRM : notifications Windows + pastille sur l'icône ----------
+   Une app de bureau n'a pas de service de push : l'app relève elle-même la cloche du compte connecté
+   (/api/push/latest, avec la session de l'app) toutes les 30 s. */
+let lastSeen = null; // signature de la dernière notification connue (null = pas encore relevée)
+let lastCount = 0;
+let unread = 0;
+let polling = false;
+
+function setUnread(count) {
+  if (count === unread) return;
+  unread = count;
+  if (tray) tray.setToolTip(count ? `Carthago CRM · ${count} notification${count > 1 ? "s" : ""} non lue${count > 1 ? "s" : ""}` : "Carthago CRM");
+  if (!win || win.isDestroyed()) return;
+  if (count > 0) toShell("make-badge", count); // la barre de titre dessine la pastille et la renvoie
+  else win.setOverlayIcon(null, "");
+}
+
+async function pollBell() {
+  if (polling) return;
+  polling = true;
+  try {
+    const res = await session.fromPartition(PARTITION).fetch(`${ORIGIN}/api/push/latest`, { cache: "no-store" });
+    if (!res.ok) return setUnread(0); // pas connecté : rien à afficher
+    const n = await res.json();
+    const count = Number(n && n.count) || 0;
+    setUnread(count);
+    if (!count) {
+      lastSeen = "";
+      lastCount = 0;
+      return;
+    }
+    const sig = `${n.title}|${n.body}|${n.url}`;
+    const first = lastSeen === null;
+    const previous = lastCount;
+    lastCount = count;
+    if (sig === lastSeen) return;
+    lastSeen = sig;
+    if (first) return; // au lancement : on ne ressort pas l'ancienne notification
+    if (!prefs.notifications) return;
+    if (win && win.isVisible() && win.isFocused()) return; // déjà sous les yeux : la cloche du site suffit
+    const others = count - previous - 1;
+    const body = (n.body || "Du nouveau dans ton espace.") + (others > 0 ? `\n+ ${others} autre${others > 1 ? "s" : ""} notification${others > 1 ? "s" : ""}` : "");
+    notify(n.title || "Carthago CRM", body, () => openPage(n.url && n.url.startsWith("/") ? ORIGIN + n.url : null));
+    if (win && !win.isFocused()) win.flashFrame(true);
+  } catch {
+    // réseau coupé ou session expirée : on réessaie au prochain tour
+  } finally {
+    polling = false;
+  }
+}
+
+/* ---------- Liens carthago:// , adresses du site et raccourcis ---------- */
+function urlFromArgs(argv) {
+  for (const a of argv || []) {
+    let url = null;
+    if (a.toLowerCase().startsWith(`${PROTOCOL}://`)) url = `${ORIGIN}/${a.slice(PROTOCOL.length + 3).replace(/^open\/?/i, "").replace(/^\/+/, "")}`;
+    else if (a.startsWith(`${ORIGIN}/`)) url = a;
+    else if (a.startsWith("--page=/")) url = ORIGIN + a.slice(7);
+    else if (a === "--lien-copie") url = clipboardLink();
+    if (url && isInternal(url)) return url;
+  }
+  return null;
+}
+function clipboardLink() {
+  const t = clipboard.readText().trim();
+  if (/\s/.test(t)) return null;
+  if (t.startsWith(`${ORIGIN}/`)) return t;
+  if (t.toLowerCase().startsWith(`${PROTOCOL}://`)) return urlFromArgs([t]);
+  return null;
+}
+
+/* ---------- Zoom (gardé d'un lancement à l'autre) ---------- */
+function setZoom(z) {
+  prefs.zoom = z;
+  savePrefs();
+  if (site) site.setZoomFactor(z);
+  toShell("zoom", Math.round(z * 100));
+}
+function stepZoom(dir) {
+  const cur = prefs.zoom || 1;
+  const next = dir > 0 ? ZOOMS.find((z) => z > cur + 0.001) : [...ZOOMS].reverse().find((z) => z < cur - 0.001);
+  if (next) setZoom(next);
+}
+
+/* ---------- Recherche dans la page ---------- */
+let findOpen = false;
+let lastFind = "";
+async function openFind() {
+  if (!site) return;
+  findOpen = true;
+  let selected = "";
+  try {
+    selected = String(await site.executeJavaScript("String(getSelection())", true)).trim();
+  } catch {}
+  toShell("find-open", selected && !selected.includes("\n") && selected.length < 120 ? selected : "");
+  win.webContents.focus();
+}
+function closeFind() {
+  if (!findOpen) return;
+  findOpen = false;
+  toShell("find-close");
+}
+
+/* ---------- Impression et PDF ---------- */
+function printPage() {
+  if (!site) return;
+  site.print({ printBackground: true }, (ok, reason) => !ok && reason !== "cancelled" && log("Impression", reason));
+}
+async function savePdf() {
+  if (!site) return;
+  const name = (site.getTitle() || "Carthago CRM").replace(/[\\/:*?"<>|]+/g, " ").trim().slice(0, 80) || "Carthago CRM";
+  const r = await dialog.showSaveDialog(win, {
+    title: "Enregistrer la page en PDF",
+    defaultPath: path.join(app.getPath("documents"), `${name}.pdf`),
+    filters: [{ name: "Document PDF", extensions: ["pdf"] }],
+  });
+  if (r.canceled || !r.filePath) return;
+  try {
+    fs.writeFileSync(r.filePath, await site.printToPDF({ printBackground: true, pageSize: "A4" }));
+    notify("PDF enregistré", path.basename(r.filePath), () => shell.openPath(r.filePath));
+  } catch (e) {
+    log("PDF", e);
+    dialog.showErrorBox("Carthago CRM", "Le PDF n'a pas pu être enregistré.");
+  }
+}
+
+/* ---------- Téléchargements : directement dans Téléchargements ---------- */
+let lastDownload = null;
+function uniquePath(dir, filename) {
+  const clean = (filename || "fichier").replace(/[\\/:*?"<>|]+/g, "_");
+  const ext = path.extname(clean);
+  const base = path.basename(clean, ext);
+  let file = path.join(dir, clean);
+  for (let i = 1; fs.existsSync(file); i++) file = path.join(dir, `${base} (${i})${ext}`);
+  return file;
+}
+function handleDownload(_e, item) {
+  const file = uniquePath(app.getPath("downloads"), item.getFilename());
+  item.setSavePath(file);
+  const name = path.basename(file);
+  item.on("updated", (_ev, state) => {
+    const total = item.getTotalBytes();
+    const pct = total ? Math.round((item.getReceivedBytes() / total) * 100) : null;
+    toShell("download", { name, state: state === "interrupted" ? "interrupted" : "progressing", percent: pct });
+    if (win && !win.isDestroyed()) win.setProgressBar(total ? item.getReceivedBytes() / total : 2);
+  });
+  item.once("done", (_ev, state) => {
+    if (win && !win.isDestroyed()) win.setProgressBar(-1);
+    toShell("download", { name, state });
+    if (state === "completed") {
+      lastDownload = file;
+      if (!win || !win.isFocused()) notify("Téléchargement terminé", name, () => shell.openPath(file));
+    } else log("Téléchargement", state, name);
+  });
+}
+
+/* ---------- Menus ---------- */
+function launchAtLogin() {
+  return app.getLoginItemSettings({ args: ["--hidden"] }).openAtLogin;
+}
+function settingsItems() {
+  return [
+    { label: "Notifications Windows", type: "checkbox", checked: prefs.notifications, click: (i) => ((prefs.notifications = i.checked), savePrefs()) },
+    { label: "Lancer au démarrage de Windows", type: "checkbox", checked: launchAtLogin(), enabled: app.isPackaged, click: (i) => app.setLoginItemSettings({ openAtLogin: i.checked, args: ["--hidden"] }) },
+    {
+      label: "Garder l'app près de l'heure à la fermeture",
+      type: "checkbox",
+      checked: prefs.trayOnClose,
+      click: (i) => ((prefs.trayOnClose = i.checked), savePrefs(), refreshTray()),
+    },
+    { type: "separator" },
+    { label: "Tester une notification", click: () => notify("Carthago CRM", "Les notifications fonctionnent.") },
+  ];
+}
+function appMenu() {
+  const link = clipboardLink();
+  const url = site ? site.getURL() : "";
+  return Menu.buildFromTemplate([
+    { label: "Accueil", accelerator: "Alt+Home", registerAccelerator: false, click: () => site && site.loadURL(START) },
+    { label: "Ouvrir le lien Carthago copié", enabled: !!link, click: () => link && site.loadURL(link) },
+    { label: "Copier le lien de cette page", enabled: isInternal(url), click: () => clipboard.writeText(url) },
+    { label: "Ouvrir dans le navigateur", click: () => shell.openExternal(isInternal(url) ? url : START) },
+    { type: "separator" },
+    { label: "Rechercher dans la page", accelerator: "CmdOrCtrl+F", registerAccelerator: false, click: openFind },
+    { label: "Imprimer…", accelerator: "CmdOrCtrl+P", registerAccelerator: false, click: printPage },
+    { label: "Enregistrer la page en PDF…", accelerator: "CmdOrCtrl+Shift+P", registerAccelerator: false, click: savePdf },
+    { type: "separator" },
+    {
+      label: "Affichage",
+      submenu: [
+        { label: "Recharger", accelerator: "F5", registerAccelerator: false, click: () => site && site.reload() },
+        { label: "Forcer le rechargement", accelerator: "CmdOrCtrl+F5", registerAccelerator: false, click: () => site && site.reloadIgnoringCache() },
+        { type: "separator" },
+        { label: "Zoom avant", accelerator: "CmdOrCtrl+Plus", registerAccelerator: false, click: () => stepZoom(1) },
+        { label: "Zoom arrière", accelerator: "CmdOrCtrl+-", registerAccelerator: false, click: () => stepZoom(-1) },
+        { label: "Taille normale", accelerator: "CmdOrCtrl+0", registerAccelerator: false, click: () => setZoom(1) },
+        { type: "separator" },
+        { label: "Plein écran", accelerator: "F11", registerAccelerator: false, click: () => win.setFullScreen(!win.isFullScreen()) },
+      ],
+    },
+    { label: "Paramètres", submenu: settingsItems() },
+    {
+      label: "Aide",
+      submenu: [
+        updateReady
+          ? { label: `Redémarrer pour installer la version ${updateReady}`, click: installUpdate }
+          : { label: "Rechercher les mises à jour", click: () => checkUpdates(true) },
+        { label: "Ouvrir le dossier des journaux", click: () => (fs.mkdirSync(LOG_DIR(), { recursive: true }), shell.openPath(LOG_DIR())) },
+        { label: "Outils de développement", accelerator: "CmdOrCtrl+Shift+I", registerAccelerator: false, click: () => site && site.openDevTools({ mode: "detach" }) },
+        { type: "separator" },
+        { label: "À propos de Carthago CRM", click: about },
+      ],
+    },
+    { type: "separator" },
+    { label: "Quitter", accelerator: "CmdOrCtrl+Q", registerAccelerator: false, click: quit },
+  ]);
+}
+function trayMenu() {
+  return Menu.buildFromTemplate([
+    { label: "Ouvrir Carthago CRM", click: showWindow },
+    { type: "separator" },
+    ...settingsItems(),
+    { type: "separator" },
+    { label: "Quitter", click: quit },
+  ]);
+}
+function refreshTray() {
+  if (!tray) {
+    tray = new Tray(fs.existsSync(TRAY_ICON) ? TRAY_ICON : nativeImage.createFromPath(ICON).resize({ width: 16, height: 16 }));
+    tray.setToolTip("Carthago CRM");
+    tray.on("click", showWindow);
+  }
+  tray.setContextMenu(trayMenu());
+}
+function quit() {
+  quitting = true;
+  app.quit();
+}
+async function about() {
+  const r = await dialog.showMessageBox(win, {
+    type: "none",
+    icon: nativeImage.createFromPath(ICON).resize({ width: 64, height: 64 }),
+    title: "À propos de Carthago CRM",
+    message: "Carthago CRM",
+    detail: `Version ${app.getVersion()}\nElectron ${process.versions.electron} · Chromium ${process.versions.chrome}\n\n© Carthago Management`,
+    buttons: ["Fermer", "Rechercher les mises à jour"],
+    defaultId: 0,
+    cancelId: 0,
+  });
+  if (r.response === 1) checkUpdates(true);
+}
+
+/* ---------- Clic droit ---------- */
+function contextMenu(wc, p) {
+  const items = [];
+  const sep = () => items.length && items[items.length - 1].type !== "separator" && items.push({ type: "separator" });
+  if (p.misspelledWord) {
+    p.dictionarySuggestions.slice(0, 5).forEach((s) => items.push({ label: s, click: () => wc.replaceMisspelling(s) }));
+    if (!p.dictionarySuggestions.length) items.push({ label: "Aucune suggestion", enabled: false });
+    items.push({ label: "Ajouter au dictionnaire", click: () => wc.session.addWordToSpellCheckerDictionary(p.misspelledWord) });
+    sep();
+  }
+  if (p.linkURL && !p.linkURL.startsWith("javascript:")) {
+    if (isInternal(p.linkURL)) items.push({ label: "Ouvrir dans le navigateur", click: () => shell.openExternal(p.linkURL) });
+    else items.push({ label: "Ouvrir le lien", click: () => shell.openExternal(p.linkURL) });
+    items.push({ label: p.linkURL.startsWith("mailto:") ? "Copier l'adresse e-mail" : "Copier l'adresse du lien", click: () => clipboard.writeText(p.linkURL.replace(/^mailto:/, "")) });
+    sep();
+  }
+  if (p.mediaType === "image" && p.srcURL) {
+    items.push({ label: "Copier l'image", click: () => wc.copyImageAt(p.x, p.y) });
+    items.push({ label: "Enregistrer l'image", click: () => wc.downloadURL(p.srcURL) });
+    sep();
+  }
+  const f = p.editFlags;
+  if (p.isEditable) {
+    items.push(
+      { label: "Annuler", role: "undo", enabled: f.canUndo },
+      { label: "Rétablir", role: "redo", enabled: f.canRedo },
+      { type: "separator" },
+      { label: "Couper", role: "cut", enabled: f.canCut },
+      { label: "Copier", role: "copy", enabled: f.canCopy },
+      { label: "Coller", role: "paste", enabled: f.canPaste },
+      { label: "Coller sans mise en forme", role: "pasteAndMatchStyle", enabled: f.canPaste },
+      { label: "Tout sélectionner", role: "selectAll", enabled: f.canSelectAll }
+    );
+  } else if (p.selectionText && p.selectionText.trim()) {
+    items.push({ label: "Copier", role: "copy" });
+    if (wc === site) items.push({ label: `Rechercher « ${p.selectionText.trim().slice(0, 24)}${p.selectionText.trim().length > 24 ? "…" : ""} » dans la page`, click: openFind });
+  }
+  if (wc === site && !p.isEditable) {
+    sep();
+    items.push(
+      { label: "Précédent", enabled: site.navigationHistory.canGoBack(), click: () => site.navigationHistory.goBack() },
+      { label: "Recharger", click: () => site.reload() },
+      { label: "Imprimer…", click: printPage },
+      { label: "Copier le lien de cette page", enabled: isInternal(site.getURL()), click: () => clipboard.writeText(site.getURL()) }
+    );
+  }
+  if (items.length) Menu.buildFromTemplate(items).popup({ window: BrowserWindow.fromWebContents(wc) || win });
+}
+
+/* ---------- Raccourcis clavier (barre de titre et site) ---------- */
+function onKey(e, input) {
+  if (input.type !== "keyDown") return;
+  const ctrl = input.control || input.meta;
+  const k = (input.key || "").toLowerCase();
+  let act = null;
+  if (ctrl && !input.shift && k === "f") act = openFind;
+  else if (ctrl && input.shift && k === "p") act = savePdf;
+  else if (ctrl && !input.shift && k === "p") act = printPage;
+  else if (k === "f5" || (ctrl && k === "r")) act = () => (ctrl || input.shift ? site.reloadIgnoringCache() : site.reload());
+  else if (ctrl && (k === "+" || k === "=" || k === "add")) act = () => stepZoom(1);
+  else if (ctrl && (k === "-" || k === "subtract")) act = () => stepZoom(-1);
+  else if (ctrl && (k === "0" || k === "à") && !input.shift) act = () => setZoom(1);
+  else if (input.alt && k === "arrowleft") act = () => site.navigationHistory.goBack();
+  else if (input.alt && k === "arrowright") act = () => site.navigationHistory.goForward();
+  else if (input.alt && k === "home") act = () => site.loadURL(START);
+  else if (k === "f11") act = () => win.setFullScreen(!win.isFullScreen());
+  else if (ctrl && k === "q") act = quit;
+  else if (ctrl && input.shift && k === "i") act = () => site.openDevTools({ mode: "detach" });
+  else if (findOpen && k === "escape") act = closeFind;
+  else if (findOpen && lastFind && (k === "f3" || (ctrl && k === "g"))) act = () => site.findInPage(lastFind, { forward: !input.shift, findNext: false });
+  if (act) {
+    e.preventDefault();
+    act();
+  }
+}
+
+/* ---------- Protections communes à toutes les pages du site (fenêtre et popups) ---------- */
+function guard(wc) {
+  // Liens vers d'autres sites (Twitch, mailto:, tel:, documents…) : navigateur ou application par défaut
+  wc.setWindowOpenHandler(({ url }) => {
+    if (isInternal(url)) return { action: "allow", overrideBrowserWindowOptions: { icon: ICON, autoHideMenuBar: true, backgroundColor: "#F8FAFC" } };
+    if (/^(https?|mailto|tel):/i.test(url)) shell.openExternal(url);
+    return { action: "deny" };
+  });
+  wc.on("will-navigate", (e, url) => {
+    if (url.startsWith(OFFLINE_URL)) return; // page hors ligne
+    if (!isInternal(url)) {
+      e.preventDefault();
+      if (/^(https?|mailto|tel):/i.test(url)) shell.openExternal(url);
+    }
+  });
+  wc.on("context-menu", (_e, p) => contextMenu(wc, p));
+  wc.on("did-create-window", (child) => guard(child.webContents));
+  // Saisie en cours non enregistrée : on demande avant de quitter la page
+  wc.on("will-prevent-unload", (e) => {
+    const choice = dialog.showMessageBoxSync(BrowserWindow.fromWebContents(wc) || win, {
+      type: "question",
+      title: "Carthago CRM",
+      message: "Quitter cette page ?",
+      detail: "Les modifications que tu as faites ne seront peut-être pas enregistrées.",
+      buttons: ["Quitter la page", "Rester sur la page"],
+      defaultId: 1,
+      cancelId: 1,
+    });
+    if (choice === 0) e.preventDefault();
+  });
+}
+
+function showOffline(target) {
+  site.loadFile(OFFLINE, { query: { retour: target || START } });
+}
+
+function pushState() {
+  if (!site || site.isDestroyed()) return;
+  toShell("state", {
+    title: site.getURL().startsWith("file:") ? "Hors ligne" : site.getTitle(),
+    canBack: site.navigationHistory.canGoBack(),
+    canForward: site.navigationHistory.canGoForward(),
+    loading: site.isLoading(),
+    online: net.isOnline(),
+  });
+}
+
+function layout() {
+  if (!win || !view) return;
+  const { width, height } = win.getContentBounds();
+  const top = win.isFullScreen() ? 0 : TB;
+  view.setBounds({ x: 0, y: top, width, height: Math.max(0, height - top) });
+}
+
+function revealSite() {
+  if (siteReady) return;
+  siteReady = true;
+  view.setVisible(true);
+  toShell("ready");
+}
+
+function createWindow({ hidden = false } = {}) {
   const s = loadState();
   win = new BrowserWindow({
-    x: s.x,
-    y: s.y,
-    width: s.width || 1440,
-    height: s.height || 900,
+    ...placement(s),
     minWidth: 1024,
     minHeight: 640,
     title: "Carthago CRM",
-    icon: path.join(__dirname, "build", "icon.png"),
-    backgroundColor: nativeTheme.shouldUseDarkColors ? "#0C0C0E" : "#F8FAFC",
+    icon: ICON,
+    backgroundColor: "#0C0C0E",
     show: false,
-    autoHideMenuBar: true,
+    titleBarStyle: "hidden",
+    titleBarOverlay: { color: "#0C0C0E", symbolColor: "#E4E4E7", height: TB },
+    webPreferences: { preload: path.join(__dirname, "shell-preload.js"), contextIsolation: true, sandbox: true, nodeIntegration: false, spellcheck: false },
+  });
+  win.loadFile(path.join(__dirname, "shell.html"));
+  win.webContents.on("before-input-event", onKey);
+  win.webContents.on("context-menu", (_e, p) => p.isEditable && contextMenu(win.webContents, p));
+  win.webContents.on("will-navigate", (e) => e.preventDefault());
+  win.webContents.setWindowOpenHandler(() => ({ action: "deny" }));
+  win.webContents.on("did-finish-load", () => {
+    // La barre de titre peut finir de charger après le site : on lui redonne l'état
+    pushState();
+    toShell("zoom", Math.round((prefs.zoom || 1) * 100));
+    if (siteReady) toShell("ready");
+    if (unread) toShell("make-badge", unread);
+  });
+
+  view = new WebContentsView({
     webPreferences: {
       preload: path.join(__dirname, "preload.js"),
-      partition: "persist:carthago", // la connexion reste active d'un lancement à l'autre
+      partition: PARTITION, // la connexion reste active d'un lancement à l'autre
       contextIsolation: true,
       sandbox: true,
       nodeIntegration: false,
       spellcheck: true,
+      additionalArguments: [`--cd-version=${app.getVersion()}`],
     },
   });
-  if (s.maximized) win.maximize();
-  win.once("ready-to-show", () => win.show());
-  ["resize", "move", "close"].forEach((e) => win.on(e, saveState));
-  win.on("closed", () => (win = null));
+  view.setBackgroundColor(nativeTheme.shouldUseDarkColors ? "#0C0C0E" : "#F8FAFC");
+  view.setVisible(false); // l'écran de chargement reste visible tant que le CRM n'est pas prêt
+  win.contentView.addChildView(view);
+  site = view.webContents;
+  siteReady = false;
+  layout();
 
-  // Liens vers d'autres sites (Twitch, mailto:, tel:, documents…) : navigateur ou application par défaut
-  win.webContents.setWindowOpenHandler(({ url }) => {
-    if (isInternal(url)) return { action: "allow" };
-    shell.openExternal(url);
-    return { action: "deny" };
+  pendingMaximize = !!s.maximized;
+  win.once("ready-to-show", () => {
+    if (hidden) return; // lancé au démarrage de Windows : reste près de l'heure
+    if (pendingMaximize) {
+      pendingMaximize = false;
+      win.maximize();
+    }
+    win.show();
   });
-  win.webContents.on("will-navigate", (e, url) => {
-    if (url.startsWith("file://")) return; // page hors ligne
-    if (!isInternal(url)) {
+  ["resize", "maximize", "unmaximize"].forEach((ev) => win.on(ev, () => (layout(), saveStateSoon())));
+  win.on("move", saveStateSoon);
+  ["enter-full-screen", "leave-full-screen"].forEach((ev) =>
+    win.on(ev, () => {
+      layout();
+      toShell("fullscreen", win.isFullScreen());
+    })
+  );
+  win.on("focus", () => {
+    win.flashFrame(false);
+    setTimeout(pollBell, 1500); // pastille à jour après lecture des notifications
+  });
+  win.on("close", (e) => {
+    saveState();
+    if (!quitting && prefs.trayOnClose && tray) {
       e.preventDefault();
-      shell.openExternal(url);
+      win.hide();
+      if (!prefs.trayHintShown) {
+        prefs.trayHintShown = true;
+        savePrefs();
+        notify("Carthago CRM reste ouvert", "Tu continues de recevoir les notifications. Pour quitter : clic droit sur l'icône près de l'heure, puis Quitter.");
+      }
     }
   });
+  win.on("closed", () => {
+    win = null;
+    view = null;
+    site = null;
+  });
 
-  win.webContents.on("did-navigate", (_e, url) => rememberPage(url));
-  win.webContents.on("did-navigate-in-page", (_e, url, isMain) => isMain && rememberPage(url));
+  guard(site);
+  site.on("before-input-event", onKey);
+  site.on("did-navigate", (_e, url) => {
+    rememberPage(url);
+    closeFind();
+    pushState();
+  });
+  site.on("did-navigate-in-page", (_e, url, isMain) => {
+    if (!isMain) return;
+    rememberPage(url);
+    site.send("site:navigated");
+    pushState();
+  });
+  ["did-start-loading", "did-stop-loading", "page-title-updated"].forEach((ev) => site.on(ev, pushState));
+  site.on("dom-ready", () => setTimeout(revealSite, 120));
+  site.on("did-finish-load", () => site.setZoomFactor(prefs.zoom || 1));
+  site.on("zoom-changed", (_e, dir) => stepZoom(dir === "in" ? 1 : -1)); // Ctrl + molette
+  site.on("found-in-page", (_e, r) => toShell("find-result", { active: r.activeMatchOrdinal, matches: r.matches }));
+  setTimeout(() => view && revealSite(), 12000); // jamais bloqué sur l'écran de chargement
 
   // Pas de réseau et page jamais ouverte : page hors ligne, qui réessaie toute seule.
   // Les pages déjà consultées sont servies par le site lui-même (consultation hors ligne).
-  win.webContents.on("did-fail-load", (_e, code, _desc, url, isMain) => {
+  site.on("did-fail-load", (_e, code, desc, url, isMain) => {
     if (!isMain || code === -3 || url.startsWith("file://")) return;
-    if (lastUrl && url !== lastUrl && !net.isOnline()) return win.loadURL(lastUrl);
+    log("Chargement impossible", code, desc, url);
+    if (lastUrl && url !== lastUrl && !net.isOnline()) return site.loadURL(lastUrl);
     showOffline(url);
   });
 
-  win.loadURL(!net.isOnline() && lastUrl ? lastUrl : START);
+  // Page plantée : rechargée toute seule (sauf si elle replante en boucle)
+  let crashes = [];
+  site.on("render-process-gone", (_e, d) => {
+    log("Page arrêtée", d.reason, d.exitCode);
+    if (d.reason === "clean-exit" || !site) return;
+    crashes = crashes.filter((t) => Date.now() - t < 60000).concat(Date.now());
+    if (crashes.length <= 3) return setTimeout(() => site && site.loadURL(lastUrl || START), 500);
+    dialog.showErrorBox("Carthago CRM", "Le CRM s'est arrêté plusieurs fois de suite. Ferme l'app puis rouvre-la. Si ça continue, envoie le dossier des journaux (menu ≡ > Aide).");
+  });
+  site.on("unresponsive", async () => {
+    log("Page figée");
+    const r = await dialog.showMessageBox(win, {
+      type: "warning",
+      title: "Carthago CRM",
+      message: "Le CRM ne répond plus.",
+      detail: "Tu peux attendre qu'il reprenne ou recharger la page (une saisie en cours peut être perdue).",
+      buttons: ["Attendre", "Recharger la page"],
+      defaultId: 0,
+      cancelId: 0,
+    });
+    if (r.response === 1 && site) {
+      site.forcefullyCrashRenderer();
+      site.reload();
+    }
+  });
+
+  const target = urlFromArgs(process.argv) || (!net.isOnline() && lastUrl ? lastUrl : START);
+  site.loadURL(target);
 }
 
-// Menu minimal (Alt pour l'afficher) : recharger, zoom, plein écran
-function buildMenu() {
-  Menu.setApplicationMenu(
-    Menu.buildFromTemplate([
-      {
-        label: "Carthago CRM",
-        submenu: [
-          { label: "Accueil", accelerator: "Alt+Home", click: () => win && win.loadURL(START) },
-          { label: "Ouvrir dans le navigateur", click: () => win && shell.openExternal(win.webContents.getURL().startsWith("http") ? win.webContents.getURL() : START) },
-          { type: "separator" },
-          {
-            label: "Notifications Windows",
-            type: "checkbox",
-            checked: prefs.notifications,
-            click: (item) => {
-              prefs.notifications = item.checked;
-              savePrefs();
-            },
-          },
-          { label: "Tester une notification", click: () => new Notification({ title: "Carthago CRM", body: "Les notifications fonctionnent.", icon: path.join(__dirname, "build", "icon.png") }).show() },
-          { type: "separator" },
-          { role: "quit", label: "Quitter" },
-        ],
-      },
-      {
-        label: "Affichage",
-        submenu: [
-          { role: "reload", label: "Recharger" },
-          { role: "forceReload", label: "Forcer le rechargement" },
-          // F5 / Ctrl+F5 comme dans un navigateur (absents par défaut dans l'application)
-          { label: "Recharger (F5)", accelerator: "F5", visible: false, click: () => win && win.webContents.reload() },
-          { label: "Forcer (Ctrl+F5)", accelerator: "CmdOrCtrl+F5", visible: false, click: () => win && win.webContents.reloadIgnoringCache() },
-          { type: "separator" },
-          { role: "resetZoom", label: "Taille normale" },
-          { role: "zoomIn", label: "Zoom avant" },
-          { role: "zoomOut", label: "Zoom arrière" },
-          { type: "separator" },
-          { role: "togglefullscreen", label: "Plein écran" },
-        ],
-      },
-      { label: "Édition", submenu: [{ role: "undo", label: "Annuler" }, { role: "redo", label: "Rétablir" }, { type: "separator" }, { role: "cut", label: "Couper" }, { role: "copy", label: "Copier" }, { role: "paste", label: "Coller" }, { role: "selectAll", label: "Tout sélectionner" }] },
-      { label: "Navigation", submenu: [{ label: "Précédent", accelerator: "Alt+Left", click: () => win && win.webContents.navigationHistory.goBack() }, { label: "Suivant", accelerator: "Alt+Right", click: () => win && win.webContents.navigationHistory.goForward() }] },
-    ])
-  );
+/* ---------- Échanges avec la barre de titre ---------- */
+ipcMain.on("shell:nav", (e, action) => {
+  if (!fromShell(e) || !site) return;
+  if (action === "back") site.navigationHistory.goBack();
+  else if (action === "forward") site.navigationHistory.goForward();
+  else if (action === "reload") site.getURL().startsWith("file:") ? site.loadURL(lastUrl || START) : site.reload();
+  else if (action === "home") site.loadURL(START);
+});
+ipcMain.on("shell:menu", (e, pos) => {
+  if (!fromShell(e)) return;
+  appMenu().popup({ window: win, x: Number(pos && pos.x) || 0, y: Number(pos && pos.y) || TB });
+});
+ipcMain.on("shell:find", (e, d) => {
+  if (!fromShell(e) || !site) return;
+  if (!d || typeof d.text !== "string" || !d.text) {
+    findOpen = !!d;
+    return site.stopFindInPage("clearSelection");
+  }
+  findOpen = true;
+  lastFind = d.text.slice(0, 200);
+  site.findInPage(lastFind, { forward: d.forward !== false, findNext: !d.again });
+});
+ipcMain.on("shell:focus-site", (e) => fromShell(e) && site && site.focus());
+ipcMain.on("shell:zoom", (e) => fromShell(e) && setZoom(1));
+ipcMain.on("shell:download", (e, action) => {
+  if (!fromShell(e) || !lastDownload || !fs.existsSync(lastDownload)) return;
+  if (action === "folder") shell.showItemInFolder(lastDownload);
+  else shell.openPath(lastDownload);
+});
+ipcMain.on("shell:badge", (e, d) => {
+  if (!fromShell(e) || !d || d.count !== unread || typeof d.image !== "string" || !d.image.startsWith("data:image/png;base64,")) return;
+  win.setOverlayIcon(nativeImage.createFromDataURL(d.image), `${d.count} notification${d.count > 1 ? "s" : ""} non lue${d.count > 1 ? "s" : ""}`);
+});
+
+/* ---------- Mises à jour automatiques ---------- */
+let updateReady = null;
+let autoUpdater = null;
+function setupUpdates() {
+  if (!app.isPackaged) return;
+  try {
+    ({ autoUpdater } = require("electron-updater"));
+  } catch (e) {
+    return log("Mises à jour indisponibles", e);
+  }
+  autoUpdater.logger = { info: (m) => log("MAJ", m), warn: (m) => log("MAJ", m), error: (m) => log("MAJ erreur", m), debug: () => {} };
+  autoUpdater.autoDownload = true;
+  autoUpdater.autoInstallOnAppQuit = true;
+  autoUpdater.on("update-downloaded", (info) => {
+    updateReady = info.version;
+    notify("Mise à jour prête", `La version ${info.version} s'installera à la fermeture de l'app. Clique ici pour redémarrer maintenant.`, installUpdate);
+  });
+  autoUpdater.on("error", (e) => log("MAJ erreur", e));
+  setTimeout(() => checkUpdates(false), 15000);
+  setInterval(() => checkUpdates(false), 6 * 60 * 60 * 1000);
 }
+function installUpdate() {
+  if (!autoUpdater) return;
+  quitting = true;
+  autoUpdater.quitAndInstall(false, true);
+}
+async function checkUpdates(manual) {
+  const say = (message) => manual && dialog.showMessageBox(win, { type: "info", title: "Mises à jour", message, buttons: ["OK"] });
+  if (!autoUpdater) return say(app.isPackaged ? "Les mises à jour ne sont pas disponibles." : "Les mises à jour ne fonctionnent que dans l'app installée.");
+  if (updateReady) return installUpdate();
+  try {
+    const r = await autoUpdater.checkForUpdates();
+    if (r && r.isUpdateAvailable) say(`La version ${r.updateInfo.version} est en cours de téléchargement. Tu seras prévenu quand elle sera prête.`);
+    else say(`Tu as la dernière version (${app.getVersion()}).`);
+  } catch (e) {
+    log("MAJ erreur", e);
+    say("Impossible de vérifier les mises à jour pour l'instant. Réessaie plus tard.");
+  }
+}
+
+/* ---------- Démarrage ---------- */
+app.on("second-instance", (_e, argv) => {
+  const url = urlFromArgs(argv);
+  url ? openPage(url) : showWindow();
+});
 
 app.whenReady().then(() => {
+  if (!primary) return;
+  if (app.isPackaged) app.setAsDefaultProtocolClient(PROTOCOL);
+  Menu.setApplicationMenu(null); // menu ≡ dans la barre de titre ; raccourcis gérés par onKey
+
+  const ses = session.fromPartition(PARTITION);
   // Notifications du CRM autorisées ; le reste (caméra, micro, géolocalisation…) refusé
-  session.fromPartition("persist:carthago").setPermissionRequestHandler((wc, permission, cb) => {
-    cb(isInternal(wc.getURL()) && ["notifications", "clipboard-sanitized-write", "fullscreen"].includes(permission));
+  ses.setPermissionRequestHandler((wc, permission, cb, details) => {
+    cb(isInternal((details && details.requestingUrl) || wc.getURL()) && ["notifications", "clipboard-sanitized-write", "fullscreen"].includes(permission));
   });
-  buildMenu();
-  createWindow();
-  win.on("focus", () => win.flashFrame(false));
+  // Correcteur d'orthographe en français (et anglais pour les mots courants du métier)
+  const langs = ses.availableSpellCheckerLanguages;
+  const fr = ["fr-FR", "fr"].find((l) => langs.includes(l));
+  if (fr) ses.setSpellCheckerLanguages(langs.includes("en-US") ? [fr, "en-US"] : [fr]);
+  ses.on("will-download", handleDownload);
+
+  if (app.isPackaged) {
+    app.setUserTasks([
+      ...JUMP_PAGES.map((p) => ({ program: process.execPath, arguments: `--page=${p.page}`, iconPath: process.execPath, iconIndex: 0, title: p.title, description: p.title })),
+      { program: process.execPath, arguments: "--lien-copie", iconPath: process.execPath, iconIndex: 0, title: "Ouvrir le lien copié", description: "Ouvre dans l'app le lien carthagomanagement.fr copié" },
+    ]);
+  }
+
+  refreshTray();
+  createWindow({ hidden: process.argv.includes("--hidden") && prefs.trayOnClose });
+  setupUpdates();
+
+  let online = net.isOnline();
+  setInterval(() => {
+    if (net.isOnline() !== online) {
+      online = net.isOnline();
+      pushState();
+    }
+  }, 4000);
   setTimeout(pollBell, 8000);
   setInterval(pollBell, 30000);
 });
@@ -216,6 +807,7 @@ app.whenReady().then(() => {
 app.on("window-all-closed", () => app.quit());
 // Garde la connexion sur le disque avant de quitter (rester connecté d'un lancement à l'autre)
 app.on("before-quit", () => {
+  quitting = true;
   saveState();
-  session.fromPartition("persist:carthago").cookies.flushStore().catch(() => {});
+  session.fromPartition(PARTITION).cookies.flushStore().catch(() => {});
 });

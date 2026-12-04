@@ -1,14 +1,15 @@
 {
   "name": "carthago-crm",
   "productName": "Carthago CRM",
-  "version": "1.3.0",
+  "version": "1.4.0",
   "description": "Application de bureau du CRM Carthago (CRM Talents et CRM Pro)",
   "author": "Carthago Management",
   "main": "main.js",
   "private": true,
   "scripts": {
     "start": "electron .",
-    "dist": "electron-builder --win nsis"
+    "dist": "electron-builder --win nsis --publish never",
+    "release": "electron-builder --win nsis --publish always"
   },
   "build": {
     "appId": "fr.carthagomanagement.crm",
@@ -21,12 +22,16 @@
     "files": [
       "main.js",
       "preload.js",
+      "shell.html",
+      "shell.js",
+      "shell-preload.js",
       "offline.html",
-      "build/icon.png"
+      "build/icon.png",
+      "build/icon.ico"
     ],
     "win": {
       "target": "nsis",
-      "icon": "build/icon.png"
+      "icon": "build/icon.ico"
     },
     "nsis": {
       "oneClick": false,
@@ -35,8 +40,32 @@
       "createDesktopShortcut": true,
       "createStartMenuShortcut": true,
       "shortcutName": "Carthago CRM",
-      "artifactName": "Carthago-CRM-Setup-${version}.${ext}"
-    }
+      "artifactName": "Carthago-CRM-Setup-${version}.${ext}",
+      "installerIcon": "build/icon.ico",
+      "uninstallerIcon": "build/icon.ico",
+      "installerSidebar": "build/installerSidebar.bmp",
+      "uninstallerSidebar": "build/installerSidebar.bmp",
+      "installerHeader": "build/installerHeader.bmp",
+      "deleteAppDataOnUninstall": false,
+      "runAfterFinish": true,
+      "uninstallDisplayName": "Carthago CRM"
+    },
+    "protocols": [
+      {
+        "name": "Carthago CRM",
+        "schemes": [
+          "carthago"
+        ]
+      }
+    ],
+    "publish": [
+      {
+        "provider": "github",
+        "owner": "216soldat",
+        "repo": "carthago-crm-releases",
+        "releaseType": "release"
+      }
+    ]
   },
   "devDependencies": {
     "electron": "^45.6.1",
