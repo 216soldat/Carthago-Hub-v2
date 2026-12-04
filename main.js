@@ -786,6 +786,60 @@ async function checkUpdates(manual) {
   }
 }
 
+/* ---------- Ménage après une mise à jour ---------- */
+// Une fois par version : anciens installateurs mis à la corbeille (Téléchargements, Bureau), raccourci en double
+// du menu Démarrer (installation « pour tous » + ancien raccourci perso), copies de l'installateur gardées par la mise à jour.
+const older = (a, b) => {
+  const x = a.split(".").map(Number);
+  const y = b.split(".").map(Number);
+  for (let i = 0; i < 3; i++) if ((x[i] || 0) !== (y[i] || 0)) return (x[i] || 0) < (y[i] || 0);
+  return false;
+};
+async function cleanupOldVersions() {
+  if (!app.isPackaged) return;
+  const current = app.getVersion();
+  if (prefs.cleanedFor === current) return;
+  const trashed = [];
+  const trash = async (p) => {
+    try {
+      if (fs.existsSync(p)) {
+        await shell.trashItem(p);
+        trashed.push(path.basename(p));
+      }
+    } catch (e) {
+      log("Ménage", p, e);
+    }
+  };
+  // Anciens installateurs : « Carthago-CRM-Setup-1.4.0.exe » (et .blockmap) d'une version antérieure ou égale, « Installer Carthago CRM*.exe »
+  for (const dir of [app.getPath("downloads"), app.getPath("desktop")]) {
+    let names = [];
+    try {
+      names = fs.readdirSync(dir);
+    } catch {
+      continue;
+    }
+    for (const n of names) {
+      const m = n.match(/^Carthago-CRM-Setup-(\d+\.\d+\.\d+)(?: \(\d+\))?\.exe(\.blockmap)?$/i);
+      if ((m && !older(current, m[1])) || /^Installer Carthago CRM.*\.exe$/i.test(n)) await trash(path.join(dir, n));
+    }
+  }
+  // Raccourci perso en double quand l'app est installée pour tous les utilisateurs
+  const perUser = path.join(app.getPath("appData"), "Microsoft", "Windows", "Start Menu", "Programs", "Carthago CRM.lnk");
+  const allUsers = path.join(process.env.ProgramData || "C:\\ProgramData", "Microsoft", "Windows", "Start Menu", "Programs", "Carthago CRM.lnk");
+  if (fs.existsSync(allUsers)) await trash(perUser);
+  // Installateur gardé par la mise à jour automatique (déjà installé)
+  const cache = path.join(process.env.LOCALAPPDATA || path.join(app.getPath("home"), "AppData", "Local"), "carthago-crm-updater", "pending");
+  try {
+    for (const n of fs.readdirSync(cache)) {
+      const m = n.match(/Setup-(\d+\.\d+\.\d+)\.exe$/);
+      if (m && !older(current, m[1])) fs.rmSync(path.join(cache, n), { force: true });
+    }
+  } catch {}
+  prefs.cleanedFor = current;
+  savePrefs();
+  if (trashed.length) log("Ménage après mise à jour", trashed.join(", "));
+}
+
 /* ---------- Démarrage ---------- */
 app.on("second-instance", (_e, argv) => {
   const url = urlFromArgs(argv);
@@ -818,6 +872,7 @@ app.whenReady().then(() => {
   refreshTray();
   createWindow({ hidden: process.argv.includes("--hidden") && prefs.trayOnClose });
   setupUpdates();
+  setTimeout(() => cleanupOldVersions().catch((e) => log("Ménage", e)), 20000);
 
   let online = net.isOnline();
   setInterval(() => {
