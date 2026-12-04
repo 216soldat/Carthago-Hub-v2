@@ -487,17 +487,17 @@ function onKey(e, input) {
 
 /* ---------- Protections communes à toutes les pages du site (fenêtre et popups) ---------- */
 function guard(wc) {
-  // Liens vers d'autres sites (Twitch, mailto:, tel:, documents…) : navigateur ou application par défaut
+  // Liens vers d'autres sites (Twitch, mailto:, tel:, discord:, documents…) : navigateur ou application par défaut
   wc.setWindowOpenHandler(({ url }) => {
     if (isInternal(url)) return { action: "allow", overrideBrowserWindowOptions: { icon: ICON, autoHideMenuBar: true, backgroundColor: "#F8FAFC" } };
-    if (/^(https?|mailto|tel):/i.test(url)) shell.openExternal(url);
+    if (/^(https?|mailto|tel|discord):/i.test(url)) shell.openExternal(url);
     return { action: "deny" };
   });
   wc.on("will-navigate", (e, url) => {
     if (url.startsWith(OFFLINE_URL)) return; // page hors ligne
     if (!isInternal(url)) {
       e.preventDefault();
-      if (/^(https?|mailto|tel):/i.test(url)) shell.openExternal(url);
+      if (/^(https?|mailto|tel|discord):/i.test(url)) shell.openExternal(url);
     }
   });
   wc.on("context-menu", (_e, p) => contextMenu(wc, p));
