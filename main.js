@@ -571,6 +571,7 @@ function createWindow({ hidden = false } = {}) {
     toShell("zoom", Math.round((prefs.zoom || 1) * 100));
     if (siteReady) toShell("ready");
     if (unread) toShell("make-badge", unread);
+    if (updateState) toShell("update", updateState);
   });
 
   view = new WebContentsView({
@@ -611,6 +612,7 @@ function createWindow({ hidden = false } = {}) {
   win.on("focus", () => {
     win.flashFrame(false);
     setTimeout(pollBell, 1500); // pastille à jour après lecture des notifications
+    if (Date.now() - lastUpdateCheck > 30 * 60 * 1000) checkUpdates(false); // retour sur l'app : nouvelle version ?
   });
   win.on("close", (e) => {
     saveState();
@@ -723,6 +725,7 @@ ipcMain.on("shell:find", (e, d) => {
 });
 ipcMain.on("shell:focus-site", (e) => fromShell(e) && site && site.focus());
 ipcMain.on("shell:zoom", (e) => fromShell(e) && setZoom(1));
+ipcMain.on("shell:update", (e, action) => fromShell(e) && action === "install" && updateReady && installUpdate());
 ipcMain.on("shell:download", (e, action) => {
   if (!fromShell(e) || !lastDownload || !fs.existsSync(lastDownload)) return;
   if (action === "folder") shell.showItemInFolder(lastDownload);
@@ -736,6 +739,12 @@ ipcMain.on("shell:badge", (e, d) => {
 /* ---------- Mises à jour automatiques ---------- */
 let updateReady = null;
 let autoUpdater = null;
+let updateState = null; // affiché dans la barre de titre : { state: "downloading" | "ready", version, percent? }
+let lastUpdateCheck = 0;
+const showUpdate = (s) => {
+  updateState = s;
+  toShell("update", s);
+};
 function setupUpdates() {
   if (!app.isPackaged) return;
   try {
@@ -746,13 +755,16 @@ function setupUpdates() {
   autoUpdater.logger = { info: (m) => log("MAJ", m), warn: (m) => log("MAJ", m), error: (m) => log("MAJ erreur", m), debug: () => {} };
   autoUpdater.autoDownload = true;
   autoUpdater.autoInstallOnAppQuit = true;
+  autoUpdater.on("update-available", (info) => showUpdate({ state: "downloading", version: info.version }));
+  autoUpdater.on("download-progress", (p) => updateState && updateState.state === "downloading" && showUpdate({ ...updateState, percent: Math.round(p.percent) }));
   autoUpdater.on("update-downloaded", (info) => {
     updateReady = info.version;
+    showUpdate({ state: "ready", version: info.version });
     notify("Mise à jour prête", `La version ${info.version} s'installera à la fermeture de l'app. Clique ici pour redémarrer maintenant.`, installUpdate);
   });
   autoUpdater.on("error", (e) => log("MAJ erreur", e));
   setTimeout(() => checkUpdates(false), 15000);
-  setInterval(() => checkUpdates(false), 6 * 60 * 60 * 1000);
+  setInterval(() => checkUpdates(false), 30 * 60 * 1000);
 }
 function installUpdate() {
   if (!autoUpdater) return;
@@ -762,7 +774,8 @@ function installUpdate() {
 async function checkUpdates(manual) {
   const say = (message) => manual && dialog.showMessageBox(win, { type: "info", title: "Mises à jour", message, buttons: ["OK"] });
   if (!autoUpdater) return say(app.isPackaged ? "Les mises à jour ne sont pas disponibles." : "Les mises à jour ne fonctionnent que dans l'app installée.");
-  if (updateReady) return installUpdate();
+  if (updateReady) return manual ? installUpdate() : undefined;
+  lastUpdateCheck = Date.now();
   try {
     const r = await autoUpdater.checkForUpdates();
     if (r && r.isUpdateAvailable) say(`La version ${r.updateInfo.version} est en cours de téléchargement. Tu seras prévenu quand elle sera prête.`);

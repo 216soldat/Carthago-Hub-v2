@@ -30,6 +30,9 @@
   .chip.on { display: inline-flex; }
   .chip.offline { color: #FCA5A5; border-color: #4C1D1D; }
   .chip .dl { max-width: 160px; overflow: hidden; text-overflow: ellipsis; }
+  .chip.upd { color: #18181C; background: #FFD43B; border-color: #FFD43B; font-weight: 600; cursor: pointer; }
+  .chip.upd:hover { background: #FFE066; color: #18181C; }
+  .chip.upd.wait { background: none; color: var(--mute); border-color: var(--line); font-weight: 400; cursor: default; }
 
   /* Recherche dans la page */
   .find { display: none; align-items: center; gap: 2px; height: 26px; padding: 0 2px 0 8px; border: 1px solid #3A3A42; border-radius: 6px; background: #141418; }
@@ -76,6 +79,7 @@
     </div>
     <button class="chip" id="offline" title="Pas de connexion Internet"><span>Hors ligne</span></button>
     <button class="chip" id="dl" title="Ouvrir le fichier (clic droit : afficher dans le dossier)"><svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M8 2v9m-4-4 4 4 4-4M3 14h10"/></svg><span class="dl" id="dlname"></span></button>
+    <button class="chip upd" id="upd" title="Redémarrer l'app pour installer la nouvelle version"><svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M13 8a5 5 0 1 1-1.6-3.7M13 2.5v3h-3"/></svg><span id="updtxt"></span></button>
     <button class="chip" id="zoom" title="Revenir à la taille normale (Ctrl+0)"></button>
     <button class="ib" id="menu" title="Menu"><svg viewBox="0 0 16 16"><path d="M3 4.5h10M3 8h10M3 11.5h10"/></svg></button>
   </header>

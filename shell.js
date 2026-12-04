@@ -18,6 +18,17 @@ $("dl").oncontextmenu = (e) => {
   api.send("download", "folder");
 };
 $("offline").onclick = () => api.send("nav", "reload");
+$("upd").onclick = () => !$("upd").classList.contains("wait") && api.send("update", "install");
+
+/* ---------- Mise à jour de l'app : téléchargement puis bouton « Mettre à jour » ---------- */
+api.on("update", (u) => {
+  const b = $("upd");
+  b.classList.toggle("on", !!u);
+  if (!u) return;
+  b.classList.toggle("wait", u.state !== "ready");
+  $("updtxt").textContent = u.state === "ready" ? `Mettre à jour (${u.version})` : `Nouvelle version ${u.version}${u.percent != null ? ` · ${u.percent} %` : "…"}`;
+  b.title = u.state === "ready" ? "Redémarrer l'app pour installer la nouvelle version (30 secondes environ)" : "Téléchargement de la nouvelle version en arrière-plan";
+});
 
 /* ---------- État de la page ---------- */
 api.on("state", (s) => {
