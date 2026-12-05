@@ -9,7 +9,7 @@
   "scripts": {
     "start": "electron .",
     "dist": "electron-builder --win nsis --publish never",
-    "release": "electron-builder --win nsis --publish always",
+    "release": "electron-builder --win nsis --publish always && node liens-fixes.js",
     "dist:mac": "electron-builder --mac dmg --universal --publish never"
   },
   "build": {
