@@ -17,14 +17,18 @@ const PARTITION = "persist:carthago";
 const PROTOCOL = "carthago"; // liens carthago://chemin/de/la/page
 const TB = 36; // hauteur de la barre de titre
 const ICON = path.join(__dirname, "build", "icon.png");
-const TRAY_ICON = path.join(__dirname, "build", "icon.ico");
+const IS_MAC = process.platform === "darwin";
+const IS_WIN = process.platform === "win32";
+const TRAY_ICON = path.join(__dirname, "build", IS_WIN ? "icon.ico" : "icon.png");
+// Mac : pas de mise à jour automatique (app non signée par Apple) ; le bandeau du CRM propose le nouveau .dmg
+const MAC_DOWNLOAD = "https://github.com/216soldat/carthago-crm-releases/releases/latest/download/Carthago-CRM-Mac.dmg";
 const OFFLINE = path.join(__dirname, "offline.html");
 const OFFLINE_URL = pathToFileURL(OFFLINE).href;
 const ZOOMS = [0.5, 0.67, 0.75, 0.8, 0.9, 1, 1.1, 1.25, 1.5, 1.75, 2];
 // Raccourcis du clic droit sur l'icône de la barre des tâches (chemins du site)
 const JUMP_PAGES = [{ title: "Accueil du CRM", page: "/login?connexion=1" }];
 
-app.setAppUserModelId("fr.carthagomanagement.crm"); // notifications Windows au nom de l'app
+if (IS_WIN) app.setAppUserModelId("fr.carthagomanagement.crm"); // notifications Windows au nom de l'app
 // En développement (npm start) : dossier de données à part, pour ne pas toucher à l'app installée
 if (!app.isPackaged) app.setPath("userData", path.join(app.getPath("appData"), "Carthago CRM (dev)"));
 
@@ -170,6 +174,7 @@ function setUnread(count) {
   unread = count;
   if (tray) tray.setToolTip(count ? `Carthago CRM · ${count} notification${count > 1 ? "s" : ""} non lue${count > 1 ? "s" : ""}` : "Carthago CRM");
   if (!win || win.isDestroyed()) return;
+  if (IS_MAC) return app.dock && app.dock.setBadge(count > 0 ? String(count) : "");
   if (count > 0) toShell("make-badge", count); // la barre de titre dessine la pastille et la renvoie
   else win.setOverlayIcon(null, "");
 }
@@ -385,7 +390,7 @@ function trayMenu() {
 }
 function refreshTray() {
   if (!tray) {
-    tray = new Tray(fs.existsSync(TRAY_ICON) ? TRAY_ICON : nativeImage.createFromPath(ICON).resize({ width: 16, height: 16 }));
+    tray = new Tray(fs.existsSync(TRAY_ICON) && IS_WIN ? TRAY_ICON : nativeImage.createFromPath(ICON).resize({ width: 16, height: 16 }));
     tray.setToolTip("Carthago CRM");
     tray.on("click", showWindow);
   }
@@ -556,8 +561,9 @@ function createWindow({ hidden = false } = {}) {
     icon: ICON,
     backgroundColor: "#0C0C0E",
     show: false,
-    titleBarStyle: "hidden",
-    titleBarOverlay: { color: "#0C0C0E", symbolColor: "#E4E4E7", height: TB },
+    ...(IS_MAC
+      ? { titleBarStyle: "hiddenInset", trafficLightPosition: { x: 12, y: 11 } }
+      : { titleBarStyle: "hidden", titleBarOverlay: { color: "#0C0C0E", symbolColor: "#E4E4E7", height: TB } }),
     webPreferences: { preload: path.join(__dirname, "shell-preload.js"), contextIsolation: true, sandbox: true, nodeIntegration: false, spellcheck: false },
   });
   win.loadFile(path.join(__dirname, "shell.html"));
@@ -732,7 +738,7 @@ ipcMain.on("shell:download", (e, action) => {
   else shell.openPath(lastDownload);
 });
 ipcMain.on("shell:badge", (e, d) => {
-  if (!fromShell(e) || !d || d.count !== unread || typeof d.image !== "string" || !d.image.startsWith("data:image/png;base64,")) return;
+  if (!IS_WIN || !fromShell(e) || !d || d.count !== unread || typeof d.image !== "string" || !d.image.startsWith("data:image/png;base64,")) return;
   win.setOverlayIcon(nativeImage.createFromDataURL(d.image), `${d.count} notification${d.count > 1 ? "s" : ""} non lue${d.count > 1 ? "s" : ""}`);
 });
 
@@ -746,7 +752,7 @@ const showUpdate = (s) => {
   toShell("update", s);
 };
 function setupUpdates() {
-  if (!app.isPackaged) return;
+  if (!app.isPackaged || !IS_WIN) return;
   try {
     ({ autoUpdater } = require("electron-updater"));
   } catch (e) {
@@ -773,6 +779,11 @@ function installUpdate() {
 }
 async function checkUpdates(manual) {
   const say = (message) => manual && dialog.showMessageBox(win, { type: "info", title: "Mises à jour", message, buttons: ["OK"] });
+  if (IS_MAC && manual) {
+    const r = await dialog.showMessageBox(win, { type: "info", title: "Mises à jour", message: `Tu as la version ${app.getVersion()}.`, detail: "Sur Mac, la mise à jour se fait à la main : télécharge le dernier fichier .dmg, puis glisse l'app dans Applications (remplacer).", buttons: ["Télécharger la dernière version", "Fermer"], defaultId: 0, cancelId: 1 });
+    if (r.response === 0) shell.openExternal(MAC_DOWNLOAD);
+    return;
+  }
   if (!autoUpdater) return say(app.isPackaged ? "Les mises à jour ne sont pas disponibles." : "Les mises à jour ne fonctionnent que dans l'app installée.");
   if (updateReady) return manual ? installUpdate() : undefined;
   lastUpdateCheck = Date.now();
@@ -796,7 +807,7 @@ const older = (a, b) => {
   return false;
 };
 async function cleanupOldVersions() {
-  if (!app.isPackaged) return;
+  if (!app.isPackaged || !IS_WIN) return;
   const current = app.getVersion();
   if (prefs.cleanedFor === current) return;
   const trashed = [];
@@ -849,7 +860,8 @@ app.on("second-instance", (_e, argv) => {
 app.whenReady().then(() => {
   if (!primary) return;
   if (app.isPackaged) app.setAsDefaultProtocolClient(PROTOCOL);
-  Menu.setApplicationMenu(null); // menu ≡ dans la barre de titre ; raccourcis gérés par onKey
+  // Windows : menu ≡ dans la barre de titre, raccourcis gérés par onKey. Mac : menu système minimal (Cmd+C/V/Q…)
+  Menu.setApplicationMenu(IS_MAC ? Menu.buildFromTemplate([{ role: "appMenu" }, { role: "editMenu" }, { role: "windowMenu" }]) : null);
 
   const ses = session.fromPartition(PARTITION);
   // Notifications du CRM autorisées ; le reste (caméra, micro, géolocalisation…) refusé
@@ -862,7 +874,7 @@ app.whenReady().then(() => {
   if (fr) ses.setSpellCheckerLanguages(langs.includes("en-US") ? [fr, "en-US"] : [fr]);
   ses.on("will-download", handleDownload);
 
-  if (app.isPackaged) {
+  if (app.isPackaged && IS_WIN) {
     app.setUserTasks([
       ...JUMP_PAGES.map((p) => ({ program: process.execPath, arguments: `--page=${p.page}`, iconPath: process.execPath, iconIndex: 0, title: p.title, description: p.title })),
       { program: process.execPath, arguments: "--lien-copie", iconPath: process.execPath, iconIndex: 0, title: "Ouvrir le lien copié", description: "Ouvre dans l'app le lien carthagomanagement.fr copié" },

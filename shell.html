@@ -16,6 +16,8 @@
   /* ---------- Barre de titre ---------- */
   .bar { position: fixed; inset: 0 0 auto 0; height: var(--tb); display: flex; align-items: center; gap: 2px; padding: 0 var(--controls) 0 8px; -webkit-app-region: drag; border-bottom: 1px solid var(--line); }
   .bar > * { -webkit-app-region: no-drag; }
+  .platform-darwin { --controls: 10px; }
+  .platform-darwin .bar { padding-left: 80px; }
   .bar .drag { -webkit-app-region: drag; flex: 1; min-width: 24px; height: 100%; }
   .mark { width: 22px; height: 22px; margin-right: 6px; flex: none; -webkit-app-region: drag; }
   .ib { width: 30px; height: 26px; display: grid; place-items: center; border: 0; border-radius: 6px; background: none; cursor: default; color: var(--ink); }

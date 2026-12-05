@@ -6,6 +6,7 @@ const { contextBridge, ipcRenderer } = require("electron");
 const arg = (name) => (process.argv.find((a) => a.startsWith(`--${name}=`)) || "").split("=")[1] || "";
 contextBridge.exposeInMainWorld("carthagoDesktop", {
   version: arg("cd-version"),
+  platform: process.platform, // « win32 » ou « darwin » : le bandeau de mise à jour du site propose le bon fichier
   platform: process.platform,
   // « Lancer mon live » : ouvre OBS si besoin et démarre le stream (le processus principal n'accepte que le site de l'agence)
   obs: {
