@@ -1,13 +1,14 @@
 {
   "name": "carthago-crm",
   "productName": "Carthago CRM",
-  "version": "1.5.3",
+  "version": "1.6.0",
   "description": "Application de bureau du CRM Carthago (CRM Talents et CRM Pro)",
   "author": "Carthago Management",
   "main": "main.js",
   "private": true,
   "scripts": {
     "start": "electron .",
+    "test": "node --test tests/",
     "dist": "electron-builder --win nsis --publish never",
     "release": "electron-builder --win nsis --publish always && node liens-fixes.js && node publier-mac.js",
     "dist:mac": "electron-builder --mac dmg --universal --publish never",
@@ -29,6 +30,7 @@
       "shell.js",
       "shell-preload.js",
       "offline.html",
+      "lib/bureau.js",
       "build/icon.png",
       "build/icon.ico"
     ],
