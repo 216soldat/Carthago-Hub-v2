@@ -4,12 +4,13 @@
 // une seule instance, icône près de l'heure, notifications Windows, mises à jour automatiques.
 const {
   app, BrowserWindow, WebContentsView, Menu, Tray, Notification, shell, session, nativeTheme, net, screen,
-  ipcMain, dialog, clipboard, nativeImage,
+  ipcMain, dialog, clipboard, nativeImage, globalShortcut,
 } = require("electron");
 const path = require("node:path");
 const fs = require("node:fs");
 const { pathToFileURL } = require("node:url");
 const obs = require("./obs");
+const bureau = require("./lib/bureau");
 
 const ORIGIN = "https://carthagomanagement.fr";
 const START = `${ORIGIN}/login?connexion=1`;
@@ -27,6 +28,13 @@ const OFFLINE_URL = pathToFileURL(OFFLINE).href;
 const ZOOMS = [0.5, 0.67, 0.75, 0.8, 0.9, 1, 1.1, 1.25, 1.5, 1.75, 2];
 // Raccourcis du clic droit sur l'icône de la barre des tâches (chemins du site)
 const JUMP_PAGES = [{ title: "Accueil du CRM", page: "/login?connexion=1" }];
+// Actions rapides de l'icône près de l'heure (comptes de l'équipe seulement)
+const QUICK = [
+  { label: "Mon espace", page: "/moi" },
+  { label: "Nouvelle tâche", page: "/crm-carthago/taches?nouvelle=1" },
+  { label: "Poser un congé", page: "/moi?tab=administratif&conge=1" },
+  { label: "Mes bilans", page: "/moi?tab=bilans" },
+];
 
 if (IS_WIN) app.setAppUserModelId("fr.carthagomanagement.crm"); // notifications Windows au nom de l'app
 // En développement (npm start) : dossier de données à part, pour ne pas toucher à l'app installée
@@ -54,7 +62,7 @@ if (!primary) app.exit(0);
 
 /* ---------- Préférences ---------- */
 const PREFS = () => path.join(app.getPath("userData"), "preferences.json");
-let prefs = { notifications: true, trayOnClose: true, trayHintShown: false, zoom: 1 };
+let prefs = { notifications: true, trayOnClose: true, trayHintShown: false, zoom: 1, globalShortcut: true, morning: true, liveMode: true };
 try {
   prefs = { ...prefs, ...JSON.parse(fs.readFileSync(PREFS(), "utf8")) };
 } catch {}
@@ -82,18 +90,31 @@ function rememberPage(url) {
 }
 
 let win = null; // fenêtre (barre de titre)
-let view = null; // le site, sous la barre de titre
-let site = null; // view.webContents
+let tabs = []; // onglets : { view, wc }, un seul visible
+let activeTab = 0;
+let view = null; // le site de l'onglet actif, sous la barre de titre
+let site = null; // view.webContents de l'onglet actif
 let tray = null;
 let quitting = false;
 let pendingMaximize = false;
 let siteReady = false;
 
+function tabsState() {
+  const urls = [];
+  let active = 0;
+  tabs.forEach((t, i) => {
+    const u = t.wc.isDestroyed() ? "" : t.wc.getURL();
+    if (!isInternal(u)) return;
+    if (i === activeTab) active = urls.length;
+    urls.push(u);
+  });
+  return { urls, active };
+}
 function saveState() {
   if (!win || win.isDestroyed()) return;
   const b = win.getNormalBounds();
   try {
-    fs.writeFileSync(STATE(), JSON.stringify({ ...b, maximized: win.isMaximized() || pendingMaximize, lastUrl }));
+    fs.writeFileSync(STATE(), JSON.stringify({ ...b, maximized: win.isMaximized() || pendingMaximize, lastUrl, tabs: tabsState() }));
   } catch {}
 }
 // Enregistrée une fois le déplacement terminé, pas à chaque pixel
@@ -129,8 +150,9 @@ const fromShell = (e) => win && !win.isDestroyed() && e.sender === win.webConten
 
 /* ---------- Notifications ---------- */
 const liveNotes = new Set(); // gardées en mémoire, sinon le clic est perdu
-function notify(title, body, onClick) {
+function notify(title, body, onClick, { evenLive = false } = {}) {
   if (!Notification.isSupported()) return;
+  if (liveNow && !evenLive) return; // mode live : notifications en pause (la pastille continue)
   const note = new Notification({ title, body, icon: ICON });
   liveNotes.add(note);
   const drop = () => liveNotes.delete(note);
@@ -210,6 +232,89 @@ async function pollBell() {
     // réseau coupé ou session expirée : on réessaie au prochain tour
   } finally {
     polling = false;
+  }
+}
+
+/* ---------- Ma journée (/api/moi/journee) : rôle du compte et résumé du matin ---------- */
+let role = null; // STAFF | ADMIN | CLIENT, null tant que pas connecté
+const isStaff = () => role === "STAFF" || role === "ADMIN";
+async function fetchJournee() {
+  try {
+    const res = await session.fromPartition(PARTITION).fetch(`${ORIGIN}/api/moi/journee`, { cache: "no-store" });
+    if (!res.ok) return null;
+    const j = await res.json();
+    return j && typeof j.role === "string" ? j : null;
+  } catch {
+    return null;
+  }
+}
+async function refreshRole() {
+  const j = await fetchJournee();
+  const next = j ? j.role : null;
+  if (next !== role) {
+    role = next;
+    if (tray) tray.setContextMenu(trayMenu());
+  }
+  return j;
+}
+let morningBusy = false;
+async function morningSummary() {
+  if (morningBusy || prefs.morning === false || !bureau.shouldRunMorning(new Date(), prefs.morningDay)) return;
+  morningBusy = true;
+  try {
+    const j = await refreshRole();
+    if (!j) return; // pas connecté : on réessaiera, la journée n'est pas « faite »
+    prefs.morningDay = bureau.parisDay(new Date());
+    savePrefs();
+    const m = bureau.morningMessage(j);
+    if (m && prefs.notifications) notify(m.title, m.body, () => openPage(`${ORIGIN}/moi`));
+  } finally {
+    morningBusy = false;
+  }
+}
+
+/* ---------- Raccourci global : affiche l'app et ouvre la recherche du CRM (Ctrl+K) ---------- */
+let shortcutOk = true;
+const SHORTCUT = "CommandOrControl+Shift+C";
+function registerShortcut() {
+  try {
+    if (globalShortcut.isRegistered(SHORTCUT)) globalShortcut.unregister(SHORTCUT);
+    if (prefs.globalShortcut === false) return;
+    shortcutOk = globalShortcut.register(SHORTCUT, () => {
+      showWindow();
+      if (!site || !isStaff()) return;
+      site.focus();
+      const mod = [IS_MAC ? "meta" : "control"];
+      setTimeout(() => {
+        site.sendInputEvent({ type: "keyDown", keyCode: "K", modifiers: mod });
+        site.sendInputEvent({ type: "keyUp", keyCode: "K", modifiers: mod });
+      }, 150);
+    });
+    if (!shortcutOk) log("Raccourci", SHORTCUT, "déjà pris par une autre application");
+  } catch (e) {
+    shortcutOk = false;
+    log("Raccourci", e);
+  }
+}
+
+/* ---------- Mode live : OBS en train de streamer → notifications en pause, compteur dans la barre de titre ---------- */
+let liveNow = false;
+let liveSince = 0;
+let livePolling = false;
+async function pollLive() {
+  if (livePolling) return;
+  livePolling = true;
+  try {
+    const r = IS_WIN && prefs.liveMode !== false ? bureau.liveFromStatus(await obs.streamStatus()) : { live: false, sinceMs: 0 };
+    const changed = r.live !== liveNow;
+    liveNow = r.live;
+    if (r.live && (changed || Math.abs(r.sinceMs - liveSince) > 60000)) liveSince = r.sinceMs;
+    if (changed || r.live) toShell("live", liveNow ? { live: true, since: liveSince } : null);
+    if (changed) log("Mode live", liveNow ? "début" : "fin");
+  } catch (e) {
+    log("Mode live", e);
+  } finally {
+    livePolling = false;
   }
 }
 
@@ -332,8 +437,17 @@ function settingsItems() {
       checked: prefs.trayOnClose,
       click: (i) => ((prefs.trayOnClose = i.checked), savePrefs(), refreshTray()),
     },
+    {
+      label: `Raccourci ${IS_MAC ? "Cmd" : "Ctrl"}+Maj+C (ouvrir le CRM et chercher)`,
+      type: "checkbox",
+      checked: prefs.globalShortcut !== false && shortcutOk,
+      enabled: shortcutOk || prefs.globalShortcut === false,
+      click: (i) => ((prefs.globalShortcut = i.checked), savePrefs(), registerShortcut()),
+    },
+    { label: "Résumé du matin", type: "checkbox", checked: prefs.morning !== false, click: (i) => ((prefs.morning = i.checked), savePrefs()) },
+    ...(IS_WIN ? [{ label: "Mode live (pause des notifications pendant un stream OBS)", type: "checkbox", checked: prefs.liveMode !== false, click: (i) => ((prefs.liveMode = i.checked), savePrefs(), pollLive()) }] : []),
     { type: "separator" },
-    { label: "Tester une notification", click: () => notify("Carthago CRM", "Les notifications fonctionnent.") },
+    { label: "Tester une notification", click: () => notify("Carthago CRM", "Les notifications fonctionnent.", null, { evenLive: true }) },
   ];
 }
 function appMenu() {
@@ -382,6 +496,12 @@ function appMenu() {
 function trayMenu() {
   return Menu.buildFromTemplate([
     { label: "Ouvrir Carthago CRM", click: showWindow },
+    ...(isStaff()
+      ? [
+          { type: "separator" },
+          ...QUICK.map((q) => ({ label: q.label, click: () => openPage(ORIGIN + q.page) })),
+        ]
+      : []),
     { type: "separator" },
     ...settingsItems(),
     { type: "separator" },
@@ -425,6 +545,7 @@ function contextMenu(wc, p) {
     sep();
   }
   if (p.linkURL && !p.linkURL.startsWith("javascript:")) {
+    if (isInternal(p.linkURL) && tabs.some((t) => t.wc === wc)) items.push({ label: "Ouvrir dans un nouvel onglet", click: () => newTab(p.linkURL) });
     if (isInternal(p.linkURL)) items.push({ label: "Ouvrir dans le navigateur", click: () => shell.openExternal(p.linkURL) });
     else items.push({ label: "Ouvrir le lien", click: () => shell.openExternal(p.linkURL) });
     items.push({ label: p.linkURL.startsWith("mailto:") ? "Copier l'adresse e-mail" : "Copier l'adresse du lien", click: () => clipboard.writeText(p.linkURL.replace(/^mailto:/, "")) });
@@ -482,6 +603,10 @@ function onKey(e, input) {
   else if (k === "f11") act = () => win.setFullScreen(!win.isFullScreen());
   else if (ctrl && k === "q") act = quit;
   else if (ctrl && input.shift && k === "i") act = () => site.openDevTools({ mode: "detach" });
+  else if (ctrl && !input.shift && k === "t") act = () => newTab(START);
+  else if (ctrl && !input.shift && k === "w") act = () => closeTab(activeTab);
+  else if (ctrl && k === "tab" && tabs.length > 1) act = () => selectTab((activeTab + (input.shift ? tabs.length - 1 : 1)) % tabs.length);
+  else if (ctrl && !input.shift && /^[1-8]$/.test(k) && tabs.length > 1 && Number(k) <= tabs.length) act = () => selectTab(Number(k) - 1);
   else if (findOpen && k === "escape") act = closeFind;
   else if (findOpen && lastFind && (k === "f3" || (ctrl && k === "g"))) act = () => site.findInPage(lastFind, { forward: !input.shift, findNext: false });
   if (act) {
@@ -491,9 +616,14 @@ function onKey(e, input) {
 }
 
 /* ---------- Protections communes à toutes les pages du site (fenêtre et popups) ---------- */
-function guard(wc) {
+function guard(wc, isTab = false) {
   // Liens vers d'autres sites (Twitch, mailto:, tel:, discord:, documents…) : navigateur ou application par défaut
-  wc.setWindowOpenHandler(({ url }) => {
+  wc.setWindowOpenHandler(({ url, disposition }) => {
+    // Clic molette ou Ctrl+clic sur un lien du CRM : nouvel onglet
+    if (isTab && isInternal(url) && (disposition === "background-tab" || disposition === "foreground-tab")) {
+      newTab(url, { activate: disposition === "foreground-tab" });
+      return { action: "deny" };
+    }
     if (isInternal(url)) return { action: "allow", overrideBrowserWindowOptions: { icon: ICON, autoHideMenuBar: true, backgroundColor: "#F8FAFC" } };
     if (/^(https?|mailto|tel|discord):/i.test(url)) shell.openExternal(url);
     return { action: "deny" };
@@ -522,8 +652,8 @@ function guard(wc) {
   });
 }
 
-function showOffline(target) {
-  site.loadFile(OFFLINE, { query: { retour: target || START } });
+function showOffline(wc, target) {
+  wc.loadFile(OFFLINE, { query: { retour: target || START } });
 }
 
 function pushState() {
@@ -538,17 +668,146 @@ function pushState() {
 }
 
 function layout() {
-  if (!win || !view) return;
+  if (!win || !tabs.length) return;
   const { width, height } = win.getContentBounds();
   const top = win.isFullScreen() ? 0 : TB;
-  view.setBounds({ x: 0, y: top, width, height: Math.max(0, height - top) });
+  tabs.forEach((t) => t.view.setBounds({ x: 0, y: top, width, height: Math.max(0, height - top) }));
 }
 
 function revealSite() {
-  if (siteReady) return;
+  if (siteReady || !view) return;
   siteReady = true;
   view.setVisible(true);
   toShell("ready");
+}
+
+/* ---------- Onglets ---------- */
+function pushTabs() {
+  toShell(
+    "tabs",
+    tabs.map((t, i) => ({
+      title: t.wc.isDestroyed() ? "" : t.wc.getURL().startsWith("file:") ? "Hors ligne" : (t.wc.getTitle() || "Chargement…").replace(/\s*[·|–-]\s*Carthago.*$/i, "").trim() || "Carthago CRM",
+      active: i === activeTab,
+      loading: !t.wc.isDestroyed() && t.wc.isLoading(),
+    }))
+  );
+}
+function selectTab(i) {
+  if (!tabs[i]) return;
+  closeFind();
+  activeTab = i;
+  view = tabs[i].view;
+  site = tabs[i].wc;
+  tabs.forEach((t, j) => t.view.setVisible(siteReady && j === i));
+  layout();
+  pushState();
+  pushTabs();
+  if (win && win.isFocused()) site.focus();
+  saveStateSoon();
+}
+function newTab(url, { activate = true } = {}) {
+  if (!win || win.isDestroyed()) return;
+  if (tabs.length >= bureau.MAX_TABS) {
+    // Plus de place : la page s'ouvre dans l'onglet actif
+    return site && site.loadURL(url);
+  }
+  const v = new WebContentsView({
+    webPreferences: {
+      preload: path.join(__dirname, "preload.js"),
+      partition: PARTITION, // la connexion reste active d'un lancement à l'autre
+      contextIsolation: true,
+      sandbox: true,
+      nodeIntegration: false,
+      spellcheck: true,
+      additionalArguments: [`--cd-version=${app.getVersion()}`],
+    },
+  });
+  v.setBackgroundColor(nativeTheme.shouldUseDarkColors ? "#0C0C0E" : "#F8FAFC");
+  v.setVisible(false);
+  win.contentView.addChildView(v);
+  const t = { view: v, wc: v.webContents };
+  tabs.push(t);
+  setupTab(t.wc);
+  layout();
+  t.wc.loadURL(url);
+  if (activate || tabs.length === 1) selectTab(tabs.length - 1);
+  else pushTabs();
+  return t;
+}
+function closeTab(i) {
+  if (!tabs[i]) return;
+  const r = bureau.tabsAfterClose(tabs.length, i, activeTab);
+  if (r.reopenHome) return tabs[0].wc.loadURL(START); // dernier onglet : retour à l'accueil, jamais de fenêtre vide
+  const [t] = tabs.splice(i, 1);
+  win.contentView.removeChildView(t.view);
+  t.wc.close();
+  activeTab = -1;
+  selectTab(r.active);
+}
+
+/** Écouteurs d'un onglet ; ce qui touche la barre de titre ne vaut que pour l'onglet actif */
+function setupTab(wc) {
+  const active = () => wc === site;
+  guard(wc, true);
+  wc.on("before-input-event", onKey);
+  wc.on("did-navigate", (_e, url) => {
+    if (!active()) return pushTabs();
+    rememberPage(url);
+    closeFind();
+    pushState();
+  });
+  wc.on("did-navigate-in-page", (_e, url, isMain) => {
+    if (!isMain) return;
+    wc.send("site:navigated");
+    if (!active()) return;
+    rememberPage(url);
+    pushState();
+  });
+  ["did-start-loading", "did-stop-loading", "page-title-updated"].forEach((ev) =>
+    wc.on(ev, () => {
+      if (active()) pushState();
+      pushTabs();
+    })
+  );
+  wc.on("dom-ready", () => active() && setTimeout(revealSite, 120));
+  wc.on("did-finish-load", () => wc.setZoomFactor(prefs.zoom || 1));
+  wc.on("zoom-changed", (_e, dir) => stepZoom(dir === "in" ? 1 : -1)); // Ctrl + molette
+  wc.on("found-in-page", (_e, r) => active() && toShell("find-result", { active: r.activeMatchOrdinal, matches: r.matches }));
+
+  // Pas de réseau et page jamais ouverte : page hors ligne, qui réessaie toute seule.
+  // Les pages déjà consultées sont servies par le site lui-même (consultation hors ligne).
+  wc.on("did-fail-load", (_e, code, desc, url, isMain) => {
+    if (!isMain || code === -3 || url.startsWith("file://")) return;
+    log("Chargement impossible", code, desc, url);
+    if (lastUrl && url !== lastUrl && !net.isOnline()) return wc.loadURL(lastUrl);
+    showOffline(wc, url);
+  });
+
+  // Page plantée : rechargée toute seule (sauf si elle replante en boucle)
+  let crashes = [];
+  wc.on("render-process-gone", (_e, d) => {
+    log("Page arrêtée", d.reason, d.exitCode);
+    if (d.reason === "clean-exit" || wc.isDestroyed()) return;
+    crashes = crashes.filter((t) => Date.now() - t < 60000).concat(Date.now());
+    if (crashes.length <= 3) return setTimeout(() => !wc.isDestroyed() && wc.loadURL(lastUrl || START), 500);
+    dialog.showErrorBox("Carthago CRM", "Le CRM s'est arrêté plusieurs fois de suite. Ferme l'app puis rouvre-la. Si ça continue, envoie le dossier des journaux (menu ≡ > Aide).");
+  });
+  wc.on("unresponsive", async () => {
+    log("Page figée");
+    const r = await dialog.showMessageBox(win, {
+      type: "warning",
+      title: "Carthago CRM",
+      message: "Le CRM ne répond plus.",
+      detail: "Tu peux attendre qu'il reprenne ou recharger la page (une saisie en cours peut être perdue).",
+      buttons: ["Attendre", "Recharger la page"],
+      defaultId: 0,
+      cancelId: 0,
+    });
+    if (r.response === 1 && !wc.isDestroyed()) {
+      wc.forcefullyCrashRenderer();
+      wc.reload();
+    }
+  });
 }
 
 function createWindow({ hidden = false } = {}) {
@@ -578,25 +837,12 @@ function createWindow({ hidden = false } = {}) {
     if (siteReady) toShell("ready");
     if (unread) toShell("make-badge", unread);
     if (updateState) toShell("update", updateState);
+    pushTabs();
+    toShell("live", liveNow ? { live: true, since: liveSince } : null);
   });
 
-  view = new WebContentsView({
-    webPreferences: {
-      preload: path.join(__dirname, "preload.js"),
-      partition: PARTITION, // la connexion reste active d'un lancement à l'autre
-      contextIsolation: true,
-      sandbox: true,
-      nodeIntegration: false,
-      spellcheck: true,
-      additionalArguments: [`--cd-version=${app.getVersion()}`],
-    },
-  });
-  view.setBackgroundColor(nativeTheme.shouldUseDarkColors ? "#0C0C0E" : "#F8FAFC");
-  view.setVisible(false); // l'écran de chargement reste visible tant que le CRM n'est pas prêt
-  win.contentView.addChildView(view);
-  site = view.webContents;
   siteReady = false;
-  layout();
+  tabs = [];
 
   pendingMaximize = !!s.maximized;
   win.once("ready-to-show", () => {
@@ -618,6 +864,7 @@ function createWindow({ hidden = false } = {}) {
   win.on("focus", () => {
     win.flashFrame(false);
     setTimeout(pollBell, 1500); // pastille à jour après lecture des notifications
+    refreshRole();
     if (Date.now() - lastUpdateCheck > 30 * 60 * 1000) checkUpdates(false); // retour sur l'app : nouvelle version ?
   });
   win.on("close", (e) => {
@@ -634,67 +881,19 @@ function createWindow({ hidden = false } = {}) {
   });
   win.on("closed", () => {
     win = null;
+    tabs = [];
     view = null;
     site = null;
   });
 
-  guard(site);
-  site.on("before-input-event", onKey);
-  site.on("did-navigate", (_e, url) => {
-    rememberPage(url);
-    closeFind();
-    pushState();
-  });
-  site.on("did-navigate-in-page", (_e, url, isMain) => {
-    if (!isMain) return;
-    rememberPage(url);
-    site.send("site:navigated");
-    pushState();
-  });
-  ["did-start-loading", "did-stop-loading", "page-title-updated"].forEach((ev) => site.on(ev, pushState));
-  site.on("dom-ready", () => setTimeout(revealSite, 120));
-  site.on("did-finish-load", () => site.setZoomFactor(prefs.zoom || 1));
-  site.on("zoom-changed", (_e, dir) => stepZoom(dir === "in" ? 1 : -1)); // Ctrl + molette
-  site.on("found-in-page", (_e, r) => toShell("find-result", { active: r.activeMatchOrdinal, matches: r.matches }));
+  // Onglets : lien reçu au lancement, sinon ceux de la dernière fois, sinon l'accueil
+  const link = urlFromArgs(process.argv);
+  const restored = bureau.restoreTabs(s.tabs, isInternal);
+  if (!link && restored.urls.length && net.isOnline()) {
+    restored.urls.forEach((u) => newTab(u, { activate: false }));
+    selectTab(restored.active);
+  } else newTab(link || (!net.isOnline() && lastUrl ? lastUrl : START));
   setTimeout(() => view && revealSite(), 12000); // jamais bloqué sur l'écran de chargement
-
-  // Pas de réseau et page jamais ouverte : page hors ligne, qui réessaie toute seule.
-  // Les pages déjà consultées sont servies par le site lui-même (consultation hors ligne).
-  site.on("did-fail-load", (_e, code, desc, url, isMain) => {
-    if (!isMain || code === -3 || url.startsWith("file://")) return;
-    log("Chargement impossible", code, desc, url);
-    if (lastUrl && url !== lastUrl && !net.isOnline()) return site.loadURL(lastUrl);
-    showOffline(url);
-  });
-
-  // Page plantée : rechargée toute seule (sauf si elle replante en boucle)
-  let crashes = [];
-  site.on("render-process-gone", (_e, d) => {
-    log("Page arrêtée", d.reason, d.exitCode);
-    if (d.reason === "clean-exit" || !site) return;
-    crashes = crashes.filter((t) => Date.now() - t < 60000).concat(Date.now());
-    if (crashes.length <= 3) return setTimeout(() => site && site.loadURL(lastUrl || START), 500);
-    dialog.showErrorBox("Carthago CRM", "Le CRM s'est arrêté plusieurs fois de suite. Ferme l'app puis rouvre-la. Si ça continue, envoie le dossier des journaux (menu ≡ > Aide).");
-  });
-  site.on("unresponsive", async () => {
-    log("Page figée");
-    const r = await dialog.showMessageBox(win, {
-      type: "warning",
-      title: "Carthago CRM",
-      message: "Le CRM ne répond plus.",
-      detail: "Tu peux attendre qu'il reprenne ou recharger la page (une saisie en cours peut être perdue).",
-      buttons: ["Attendre", "Recharger la page"],
-      defaultId: 0,
-      cancelId: 0,
-    });
-    if (r.response === 1 && site) {
-      site.forcefullyCrashRenderer();
-      site.reload();
-    }
-  });
-
-  const target = urlFromArgs(process.argv) || (!net.isOnline() && lastUrl ? lastUrl : START);
-  site.loadURL(target);
 }
 
 /* ---------- Échanges avec la barre de titre ---------- */
@@ -740,6 +939,13 @@ ipcMain.on("shell:download", (e, action) => {
 ipcMain.on("shell:badge", (e, d) => {
   if (!IS_WIN || !fromShell(e) || !d || d.count !== unread || typeof d.image !== "string" || !d.image.startsWith("data:image/png;base64,")) return;
   win.setOverlayIcon(nativeImage.createFromDataURL(d.image), `${d.count} notification${d.count > 1 ? "s" : ""} non lue${d.count > 1 ? "s" : ""}`);
+});
+
+ipcMain.on("shell:tab", (e, d) => {
+  if (!fromShell(e) || !d) return;
+  if (d.action === "new") newTab(START);
+  else if (Number.isInteger(d.index) && d.action === "select") selectTab(d.index);
+  else if (Number.isInteger(d.index) && d.action === "close") closeTab(d.index);
 });
 
 /* ---------- Mises à jour automatiques ---------- */
@@ -881,8 +1087,23 @@ app.whenReady().then(() => {
     ]);
   }
 
+  // Quoi de neuf : au premier lancement après une mise à jour, la page Nouveautés du CRM (équipe seulement)
+  const showNews = bureau.whatsNew(prefs.lastVersion, app.getVersion());
+  if (prefs.lastVersion !== app.getVersion()) {
+    prefs.lastVersion = app.getVersion();
+    savePrefs();
+  }
   refreshTray();
   createWindow({ hidden: process.argv.includes("--hidden") && prefs.trayOnClose });
+  registerShortcut();
+  refreshRole().then(() => {
+    if (showNews && isStaff()) newTab(`${ORIGIN}/nouveautes`);
+  });
+  setInterval(refreshRole, 10 * 60 * 1000);
+  setTimeout(morningSummary, 20000);
+  setInterval(morningSummary, 15 * 60 * 1000);
+  setTimeout(pollLive, 10000);
+  setInterval(pollLive, 20000);
   setupUpdates();
   setTimeout(() => cleanupOldVersions().catch((e) => log("Ménage", e)), 20000);
 
@@ -898,6 +1119,7 @@ app.whenReady().then(() => {
 });
 
 app.on("window-all-closed", () => app.quit());
+app.on("will-quit", () => globalShortcut.unregisterAll());
 // Garde la connexion sur le disque avant de quitter (rester connecté d'un lancement à l'autre)
 app.on("before-quit", () => {
   quitting = true;

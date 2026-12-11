@@ -1,4 +1,4 @@
-// Préchargement de l'app de bureau : signale au site qu'il tourne dans l'app (seul accès au système : démarrer le live dans OBS)
+// Préchargement de l'app de bureau : signale au site qu'il tourne dans l'app (OBS : « Lancer mon live »), dépôt de fichiers par glisser-déposer,
 // et réduit les pages publiques à l'écran de connexion seul (pas de landing dans l'app).
 const { contextBridge, ipcRenderer } = require("electron");
 
@@ -105,3 +105,38 @@ window.addEventListener("DOMContentLoaded", () => {
 });
 // Navigation interne du site (sans rechargement)
 ipcRenderer.on("site:navigated", () => watch());
+
+/* Glisser-déposer : un fichier lâché n'importe où dans la page va dans le champ d'envoi de fichier de la page.
+   Les zones de dépôt du CRM (et les champs fichier eux-mêmes) gardent la main : on n'agit que si personne ne l'a fait. */
+const hasFiles = (e) => !!e.dataTransfer && Array.from(e.dataTransfer.types || []).includes("Files");
+const visible = (el) => !el.disabled && el.getClientRects().length > 0;
+function hint(text) {
+  const d = document.createElement("div");
+  d.textContent = text;
+  d.setAttribute("role", "status");
+  d.style.cssText =
+    "position:fixed;left:50%;bottom:24px;transform:translateX(-50%);z-index:2147483647;padding:10px 14px;border-radius:8px;background:#18181C;color:#E4E4E7;border:1px solid #2E2E35;font:13px/1.3 'Segoe UI',system-ui,sans-serif;box-shadow:0 12px 32px -12px rgba(0,0,0,.6)";
+  document.body.appendChild(d);
+  setTimeout(() => d.remove(), 3000);
+}
+window.addEventListener("dragover", (e) => {
+  if (!hasFiles(e) || e.defaultPrevented) return;
+  e.preventDefault();
+  e.dataTransfer.dropEffect = "copy";
+});
+window.addEventListener("drop", (e) => {
+  if (!hasFiles(e) || e.defaultPrevented) return;
+  const target = e.target instanceof Element ? e.target : null;
+  if (target && target.closest('input[type="file"]')) return; // le champ fichier gère lui-même le dépôt
+  e.preventDefault(); // jamais d'ouverture du fichier à la place du CRM
+  const files = Array.from(e.dataTransfer.files || []);
+  if (!files.length) return;
+  const input = Array.from(document.querySelectorAll('input[type="file"]')).find(visible) || document.querySelector('input[type="file"]:not([disabled])');
+  if (!input) return hint("Ouvre une page où l'on peut joindre un fichier, puis dépose-le à nouveau.");
+  const dt = new DataTransfer();
+  (input.multiple ? files : files.slice(0, 1)).forEach((f) => dt.items.add(f));
+  input.files = dt.files;
+  input.dispatchEvent(new Event("input", { bubbles: true }));
+  input.dispatchEvent(new Event("change", { bubbles: true }));
+  hint(files.length > 1 && !input.multiple ? `« ${files[0].name} » ajouté (un seul fichier à la fois ici).` : files.length > 1 ? `${files.length} fichiers ajoutés.` : `« ${files[0].name} » ajouté.`);
+});

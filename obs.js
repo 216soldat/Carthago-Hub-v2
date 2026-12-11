@@ -104,7 +104,7 @@ function obsRequest(requestType, pw, timeoutMs = 6000) {
       } else if (m.op === 7) {
         const st = m.d && m.d.requestStatus;
         // 500 = le stream tourne déjà : c'est bon aussi
-        done(st && (st.result || st.code === 500) ? { ok: true, already: st.code === 500 } : { ok: false, code: "refused", detail: st && st.comment });
+        done(st && (st.result || st.code === 500) ? { ok: true, already: st.code === 500, data: (m.d && m.d.responseData) || {} } : { ok: false, code: "refused", detail: st && st.comment });
       }
     };
   });
@@ -129,4 +129,12 @@ async function startStream() {
   return { ok: false, code: "refused", message: `OBS n'a pas pu démarrer le live${r.detail ? ` : ${r.detail}` : ""}. Vérifie la clé de stream dans OBS.` };
 }
 
-module.exports = { startStream, setPassword };
+/** Mode live de l'app : OBS est-il en train de streamer ? Ne lève jamais d'erreur et n'ouvre rien. */
+async function streamStatus() {
+  if (process.platform !== "win32" || !(await isRunning())) return { ok: false };
+  const r = await obsRequest("GetStreamStatus", password(), 3000);
+  if (!r.ok) return { ok: false };
+  return { ok: true, active: !!r.data.outputActive, durationMs: Number(r.data.outputDuration) || 0 };
+}
+
+module.exports = { startStream, setPassword, streamStatus };

@@ -118,3 +118,48 @@ api.on("make-badge", (count) => {
   g.fillText(count > 99 ? "99+" : String(count), 16, 17);
   api.send("badge", { count, image: c.toDataURL("image/png") });
 });
+
+/* ---------- Onglets ---------- */
+$("newtab").onclick = () => api.send("tab", { action: "new" });
+api.on("tabs", (list) => {
+  const box = $("tabs");
+  box.classList.toggle("on", list.length > 1);
+  box.replaceChildren(
+    ...list.map((t, i) => {
+      const b = document.createElement("div");
+      b.className = `tab${t.active ? " active" : ""}${t.loading ? " loading" : ""}`;
+      b.setAttribute("role", "tab");
+      b.setAttribute("aria-selected", String(!!t.active));
+      b.title = t.title;
+      const label = document.createElement("span");
+      label.className = "t";
+      label.textContent = t.title;
+      const x = document.createElement("span");
+      x.className = "x";
+      x.title = "Fermer l'onglet (Ctrl+W)";
+      x.innerHTML = '<svg viewBox="0 0 10 10"><path d="m2 2 6 6M8 2 2 8"/></svg>';
+      x.onclick = (e) => {
+        e.stopPropagation();
+        api.send("tab", { action: "close", index: i });
+      };
+      b.append(label, x);
+      b.onclick = () => api.send("tab", { action: "select", index: i });
+      b.onauxclick = (e) => e.button === 1 && api.send("tab", { action: "close", index: i });
+      return b;
+    })
+  );
+});
+
+/* ---------- Mode live (OBS) : compteur dans la barre de titre ---------- */
+let liveTimer = null;
+api.on("live", (l) => {
+  clearInterval(liveTimer);
+  $("live").classList.toggle("on", !!(l && l.live));
+  if (!l || !l.live) return;
+  const tick = () => {
+    const min = Math.max(0, Math.floor((Date.now() - l.since) / 60000));
+    $("livetxt").textContent = `En live ${Math.floor(min / 60)}:${String(min % 60).padStart(2, "0")}`;
+  };
+  tick();
+  liveTimer = setInterval(tick, 15000);
+});

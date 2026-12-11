@@ -36,6 +36,23 @@
   .chip.upd:hover { background: #FFE066; color: #18181C; }
   .chip.upd.wait { background: none; color: var(--mute); border-color: var(--line); font-weight: 400; cursor: default; }
 
+  /* Onglets (affichés à partir de 2) */
+  .tabs { display: none; align-items: center; gap: 2px; min-width: 0; flex: 0 1 auto; margin-left: 8px; overflow: hidden; }
+  .tabs.on { display: flex; }
+  .tabs.on ~ .title { display: none; }
+  .tab { height: 26px; min-width: 60px; max-width: 200px; flex: 0 1 200px; display: flex; align-items: center; gap: 4px; padding: 0 4px 0 10px; border: 1px solid transparent; border-radius: 6px; background: none; color: var(--mute); cursor: default; }
+  .tab:hover { background: var(--hover); color: var(--ink); }
+  .tab.active { background: #1A1A1F; border-color: var(--line); color: var(--ink); }
+  .tab .t { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; text-align: left; }
+  .tab.loading .t { opacity: .6; }
+  .tab .x { width: 18px; height: 18px; display: grid; place-items: center; border-radius: 4px; color: var(--mute); }
+  .tab .x:hover { background: #2A2A31; color: var(--ink); }
+  .tab .x svg { width: 10px; height: 10px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; }
+
+  /* En live (OBS) */
+  .chip.live { color: #FECACA; border-color: #7F1D1D; background: #2A0F12; }
+  .chip.live .dot { width: 7px; height: 7px; border-radius: 50%; background: #EF4444; }
+
   /* Recherche dans la page */
   .find { display: none; align-items: center; gap: 2px; height: 26px; padding: 0 2px 0 8px; border: 1px solid #3A3A42; border-radius: 6px; background: #141418; }
   .find.on { display: flex; }
@@ -70,6 +87,8 @@
     <button class="ib" id="fwd" title="Suivant (Alt+→)" disabled><svg viewBox="0 0 16 16"><path d="m6 3 5 5-5 5"/></svg></button>
     <button class="ib" id="reload" title="Recharger (F5)"><svg viewBox="0 0 16 16"><path d="M13 8a5 5 0 1 1-1.6-3.7M13 2.5v3h-3"/></svg></button>
     <button class="ib" id="home" title="Accueil (Alt+Début)"><svg viewBox="0 0 16 16"><path d="M2.5 7.5 8 3l5.5 4.5M4 6.5V13h8V6.5"/></svg></button>
+    <button class="ib" id="newtab" title="Nouvel onglet (Ctrl+T)"><svg viewBox="0 0 16 16"><path d="M8 3.5v9M3.5 8h9"/></svg></button>
+    <div class="tabs" id="tabs" role="tablist" aria-label="Onglets"></div>
     <div class="title" id="title"><b>Carthago CRM</b></div>
     <div class="drag"></div>
     <div class="find" id="find">
@@ -79,6 +98,7 @@
       <button class="ib" id="next" title="Suivant (Entrée)"><svg viewBox="0 0 16 16"><path d="m4 6 4 4 4-4"/></svg></button>
       <button class="ib" id="fclose" title="Fermer (Échap)"><svg viewBox="0 0 16 16"><path d="m4 4 8 8M12 4l-8 8"/></svg></button>
     </div>
+    <button class="chip live" id="live" title="Notifications en pause pendant le live"><span class="dot"></span><span id="livetxt">En live</span></button>
     <button class="chip" id="offline" title="Pas de connexion Internet"><span>Hors ligne</span></button>
     <button class="chip" id="dl" title="Ouvrir le fichier (clic droit : afficher dans le dossier)"><svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M8 2v9m-4-4 4 4 4-4M3 14h10"/></svg><span class="dl" id="dlname"></span></button>
     <button class="chip upd" id="upd" title="Redémarrer l'app pour installer la nouvelle version"><svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M13 8a5 5 0 1 1-1.6-3.7M13 2.5v3h-3"/></svg><span id="updtxt"></span></button>
