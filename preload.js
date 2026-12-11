@@ -106,10 +106,25 @@ window.addEventListener("DOMContentLoaded", () => {
 // Navigation interne du site (sans rechargement)
 ipcRenderer.on("site:navigated", () => watch());
 
-/* Glisser-déposer : un fichier lâché n'importe où dans la page va dans le champ d'envoi de fichier de la page.
+/* Glisser-déposer : un fichier lâché sur un formulaire va dans son champ d'envoi de fichier (s'il n'y en a qu'un qui convient).
    Les zones de dépôt du CRM (et les champs fichier eux-mêmes) gardent la main : on n'agit que si personne ne l'a fait. */
 const hasFiles = (e) => !!e.dataTransfer && Array.from(e.dataTransfer.types || []).includes("Files");
-const visible = (el) => !el.disabled && el.getClientRects().length > 0;
+/** Le champ accepte-t-il ce fichier (attribut accept) ? */
+function accepts(input, file) {
+  const acc = (input.getAttribute("accept") || "").split(",").map((x) => x.trim().toLowerCase()).filter(Boolean);
+  if (!acc.length) return true;
+  const name = file.name.toLowerCase();
+  const type = (file.type || "").toLowerCase();
+  return acc.some((a) => (a.startsWith(".") ? name.endsWith(a) : a.endsWith("/*") ? type.startsWith(a.slice(0, -1)) : type === a));
+}
+/** Le champ fichier sans ambiguïté : le seul qui accepte ce fichier dans le formulaire (ou la fenêtre) sous le curseur.
+    Jamais un champ ailleurs dans la page (ex. la photo d'un talent, envoyée dès qu'on la choisit). */
+function dropInput(target, file) {
+  const scope = target && target.closest("form, [role=dialog]");
+  if (!scope) return null;
+  const fits = Array.from(scope.querySelectorAll('input[type="file"]:not([disabled])')).filter((i) => accepts(i, file));
+  return fits.length === 1 ? fits[0] : null;
+}
 function hint(text) {
   const d = document.createElement("div");
   d.textContent = text;
@@ -131,12 +146,13 @@ window.addEventListener("drop", (e) => {
   e.preventDefault(); // jamais d'ouverture du fichier à la place du CRM
   const files = Array.from(e.dataTransfer.files || []);
   if (!files.length) return;
-  const input = Array.from(document.querySelectorAll('input[type="file"]')).find(visible) || document.querySelector('input[type="file"]:not([disabled])');
-  if (!input) return hint("Ouvre une page où l'on peut joindre un fichier, puis dépose-le à nouveau.");
+  const input = dropInput(target, files[0]);
+  if (!input) return hint("Dépose le fichier sur le formulaire où l'envoyer, ou utilise son bouton d'envoi.");
   const dt = new DataTransfer();
-  (input.multiple ? files : files.slice(0, 1)).forEach((f) => dt.items.add(f));
+  const added = input.multiple ? files.filter((f) => accepts(input, f)) : files.slice(0, 1);
+  added.forEach((f) => dt.items.add(f));
   input.files = dt.files;
   input.dispatchEvent(new Event("input", { bubbles: true }));
   input.dispatchEvent(new Event("change", { bubbles: true }));
-  hint(files.length > 1 && !input.multiple ? `« ${files[0].name} » ajouté (un seul fichier à la fois ici).` : files.length > 1 ? `${files.length} fichiers ajoutés.` : `« ${files[0].name} » ajouté.`);
+  hint(added.length > 1 ? `${added.length} fichiers ajoutés.` : files.length > 1 ? `« ${added[0].name} » ajouté (pas les autres : ce champ n'en prend qu'un ou pas ce type).` : `« ${added[0].name} » ajouté.`);
 });

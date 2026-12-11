@@ -129,6 +129,11 @@ n'importe quel bilan via `/api/bilans/[id]` et qui reçoivent le résumé par ma
 - **Prospection d'une personne** = mails envoyés à la main depuis le CRM : `outgoing_mails` envoyés par elle (CRM Pro) + `prospect_activities` `kind='EMAIL'` dont elle est l'auteur (CRM Talents). Les envois automatiques des séquences ne comptent pas. Une **réponse** = un message reçu en réponse (compté par message). Cette définition reste la même partout (PDF, résumé, Ma semaine en chiffres).
 - **App de bureau et comptes clients** : Ctrl+K, résumé du matin, actions rapides de l'icône et « Quoi de neuf » ne sont proposés qu'aux comptes de l'équipe. `/api/moi/journee` renvoie aussi le rôle ; pour un compte talent ou entreprise, l'app n'affiche que ce qui le concerne. Le **mode live** marche pour tout le monde (les talents streament aussi).
 
+## Après la relecture du code de l'app
+
+- Raccourci global **Ctrl+Maj+Espace** au lieu de Ctrl+Maj+C : Ctrl+Maj+C est le « copier » des terminaux et l'outil d'inspection des navigateurs, l'app l'aurait bloqué partout.
+- Glisser-déposer limité au formulaire (ou à la fenêtre) sous le curseur, avec un seul champ fichier qui accepte ce type : jamais d'envoi dans un champ ailleurs dans la page.
+
 ## Laissé au constructeur
 
 Mise en page exacte du PDF, libellés, ordre des blocs secondaires, valeurs par défaut des réglages de l'app.

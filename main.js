@@ -92,6 +92,7 @@ function rememberPage(url) {
 let win = null; // fenêtre (barre de titre)
 let tabs = []; // onglets : { view, wc }, un seul visible
 let activeTab = 0;
+let tabSeq = 0;
 let view = null; // le site de l'onglet actif, sous la barre de titre
 let site = null; // view.webContents de l'onglet actif
 let tray = null;
@@ -227,7 +228,7 @@ async function pollBell() {
     const others = count - previous - 1;
     const body = (n.body || "Du nouveau dans ton espace.") + (others > 0 ? `\n+ ${others} autre${others > 1 ? "s" : ""} notification${others > 1 ? "s" : ""}` : "");
     notify(n.title || "Carthago CRM", body, () => openPage(n.url && n.url.startsWith("/") ? ORIGIN + n.url : null));
-    if (win && !win.isFocused()) win.flashFrame(true);
+    if (win && !win.isFocused() && !liveNow) win.flashFrame(true);
   } catch {
     // réseau coupé ou session expirée : on réessaie au prochain tour
   } finally {
@@ -263,7 +264,7 @@ async function morningSummary() {
   morningBusy = true;
   try {
     const j = await refreshRole();
-    if (!j) return; // pas connecté : on réessaiera, la journée n'est pas « faite »
+    if (!j || liveNow) return; // pas connecté, ou en live : on réessaiera, la journée n'est pas « faite »
     prefs.morningDay = bureau.parisDay(new Date());
     savePrefs();
     const m = bureau.morningMessage(j);
@@ -275,7 +276,7 @@ async function morningSummary() {
 
 /* ---------- Raccourci global : affiche l'app et ouvre la recherche du CRM (Ctrl+K) ---------- */
 let shortcutOk = true;
-const SHORTCUT = "CommandOrControl+Shift+C";
+const SHORTCUT = "CommandOrControl+Shift+Space"; // Ctrl+Maj+C est pris par les terminaux et les outils de développement
 function registerShortcut() {
   try {
     if (globalShortcut.isRegistered(SHORTCUT)) globalShortcut.unregister(SHORTCUT);
@@ -438,7 +439,7 @@ function settingsItems() {
       click: (i) => ((prefs.trayOnClose = i.checked), savePrefs(), refreshTray()),
     },
     {
-      label: `Raccourci ${IS_MAC ? "Cmd" : "Ctrl"}+Maj+C (ouvrir le CRM et chercher)`,
+      label: `Raccourci ${IS_MAC ? "Cmd" : "Ctrl"}+Maj+Espace (ouvrir le CRM et chercher)`,
       type: "checkbox",
       checked: prefs.globalShortcut !== false && shortcutOk,
       enabled: shortcutOk || prefs.globalShortcut === false,
@@ -686,6 +687,7 @@ function pushTabs() {
   toShell(
     "tabs",
     tabs.map((t, i) => ({
+      id: t.id,
       title: t.wc.isDestroyed() ? "" : t.wc.getURL().startsWith("file:") ? "Hors ligne" : (t.wc.getTitle() || "Chargement…").replace(/\s*[·|–-]\s*Carthago.*$/i, "").trim() || "Carthago CRM",
       active: i === activeTab,
       loading: !t.wc.isDestroyed() && t.wc.isLoading(),
@@ -725,7 +727,7 @@ function newTab(url, { activate = true } = {}) {
   v.setBackgroundColor(nativeTheme.shouldUseDarkColors ? "#0C0C0E" : "#F8FAFC");
   v.setVisible(false);
   win.contentView.addChildView(v);
-  const t = { view: v, wc: v.webContents };
+  const t = { id: ++tabSeq, view: v, wc: v.webContents, lastUrl: null };
   tabs.push(t);
   setupTab(t.wc);
   layout();
@@ -735,22 +737,38 @@ function newTab(url, { activate = true } = {}) {
   return t;
 }
 function closeTab(i) {
-  if (!tabs[i]) return;
-  const r = bureau.tabsAfterClose(tabs.length, i, activeTab);
-  if (r.reopenHome) return tabs[0].wc.loadURL(START); // dernier onglet : retour à l'accueil, jamais de fenêtre vide
-  const [t] = tabs.splice(i, 1);
-  win.contentView.removeChildView(t.view);
-  t.wc.close();
-  activeTab = -1;
-  selectTab(r.active);
+  const t = tabs[i];
+  if (!t || t.closing) return;
+  if (tabs.length === 1) return t.wc.loadURL(START); // dernier onglet : retour à l'accueil, jamais de fenêtre vide
+  // La page peut demander confirmation (saisie non enregistrée) : l'onglet ne disparaît qu'une fois vraiment fermé
+  t.closing = true;
+  t.wc.once("destroyed", () => {
+    const at = tabs.indexOf(t);
+    if (at < 0) return;
+    const r = bureau.tabsAfterClose(tabs.length, at, activeTab);
+    tabs.splice(at, 1);
+    if (win && !win.isDestroyed()) win.contentView.removeChildView(t.view);
+    activeTab = -1;
+    selectTab(r.active);
+  });
+  t.wc.close({ waitForBeforeUnload: true });
+  setTimeout(() => !t.wc.isDestroyed() && (t.closing = false), 1000); // « Rester sur la page » : l'onglet reste
 }
+const tabIndex = (id) => tabs.findIndex((t) => t.id === id);
 
 /** Écouteurs d'un onglet ; ce qui touche la barre de titre ne vaut que pour l'onglet actif */
 function setupTab(wc) {
   const active = () => wc === site;
+  const tab = () => tabs.find((t) => t.wc === wc);
+  const remember = (url) => {
+    const t = tab();
+    if (t && isInternal(url)) t.lastUrl = url;
+    saveStateSoon();
+  };
   guard(wc, true);
   wc.on("before-input-event", onKey);
   wc.on("did-navigate", (_e, url) => {
+    remember(url);
     if (!active()) return pushTabs();
     rememberPage(url);
     closeFind();
@@ -759,6 +777,7 @@ function setupTab(wc) {
   wc.on("did-navigate-in-page", (_e, url, isMain) => {
     if (!isMain) return;
     wc.send("site:navigated");
+    remember(url);
     if (!active()) return;
     rememberPage(url);
     pushState();
@@ -779,7 +798,8 @@ function setupTab(wc) {
   wc.on("did-fail-load", (_e, code, desc, url, isMain) => {
     if (!isMain || code === -3 || url.startsWith("file://")) return;
     log("Chargement impossible", code, desc, url);
-    if (lastUrl && url !== lastUrl && !net.isOnline()) return wc.loadURL(lastUrl);
+    const back = (tab() && tab().lastUrl) || (active() ? lastUrl : null);
+    if (back && url !== back && !net.isOnline()) return wc.loadURL(back);
     showOffline(wc, url);
   });
 
@@ -789,7 +809,7 @@ function setupTab(wc) {
     log("Page arrêtée", d.reason, d.exitCode);
     if (d.reason === "clean-exit" || wc.isDestroyed()) return;
     crashes = crashes.filter((t) => Date.now() - t < 60000).concat(Date.now());
-    if (crashes.length <= 3) return setTimeout(() => !wc.isDestroyed() && wc.loadURL(lastUrl || START), 500);
+    if (crashes.length <= 3) return setTimeout(() => !wc.isDestroyed() && wc.loadURL((tab() && tab().lastUrl) || START), 500);
     dialog.showErrorBox("Carthago CRM", "Le CRM s'est arrêté plusieurs fois de suite. Ferme l'app puis rouvre-la. Si ça continue, envoie le dossier des journaux (menu ≡ > Aide).");
   });
   wc.on("unresponsive", async () => {
@@ -875,7 +895,7 @@ function createWindow({ hidden = false } = {}) {
       if (!prefs.trayHintShown) {
         prefs.trayHintShown = true;
         savePrefs();
-        notify("Carthago CRM reste ouvert", "Tu continues de recevoir les notifications. Pour quitter : clic droit sur l'icône près de l'heure, puis Quitter.");
+        notify("Carthago CRM reste ouvert", "Tu continues de recevoir les notifications. Pour quitter : clic droit sur l'icône près de l'heure, puis Quitter.", null, { evenLive: true });
       }
     }
   });
@@ -911,7 +931,7 @@ ipcMain.on("shell:nav", (e, action) => {
   if (!fromShell(e) || !site) return;
   if (action === "back") site.navigationHistory.goBack();
   else if (action === "forward") site.navigationHistory.goForward();
-  else if (action === "reload") site.getURL().startsWith("file:") ? site.loadURL(lastUrl || START) : site.reload();
+  else if (action === "reload") site.getURL().startsWith("file:") ? site.loadURL((tabs[activeTab] && tabs[activeTab].lastUrl) || lastUrl || START) : site.reload();
   else if (action === "home") site.loadURL(START);
 });
 ipcMain.on("shell:menu", (e, pos) => {
@@ -944,8 +964,8 @@ ipcMain.on("shell:badge", (e, d) => {
 ipcMain.on("shell:tab", (e, d) => {
   if (!fromShell(e) || !d) return;
   if (d.action === "new") newTab(START);
-  else if (Number.isInteger(d.index) && d.action === "select") selectTab(d.index);
-  else if (Number.isInteger(d.index) && d.action === "close") closeTab(d.index);
+  else if (d.action === "select" && tabIndex(d.id) >= 0) selectTab(tabIndex(d.id));
+  else if (d.action === "close" && tabIndex(d.id) >= 0) closeTab(tabIndex(d.id));
 });
 
 /* ---------- Mises à jour automatiques ---------- */

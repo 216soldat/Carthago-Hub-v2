@@ -125,7 +125,7 @@ api.on("tabs", (list) => {
   const box = $("tabs");
   box.classList.toggle("on", list.length > 1);
   box.replaceChildren(
-    ...list.map((t, i) => {
+    ...list.map((t) => {
       const b = document.createElement("div");
       b.className = `tab${t.active ? " active" : ""}${t.loading ? " loading" : ""}`;
       b.setAttribute("role", "tab");
@@ -140,11 +140,11 @@ api.on("tabs", (list) => {
       x.innerHTML = '<svg viewBox="0 0 10 10"><path d="m2 2 6 6M8 2 2 8"/></svg>';
       x.onclick = (e) => {
         e.stopPropagation();
-        api.send("tab", { action: "close", index: i });
+        api.send("tab", { action: "close", id: t.id });
       };
       b.append(label, x);
-      b.onclick = () => api.send("tab", { action: "select", index: i });
-      b.onauxclick = (e) => e.button === 1 && api.send("tab", { action: "close", index: i });
+      b.onclick = () => api.send("tab", { action: "select", id: t.id });
+      b.onauxclick = (e) => e.button === 1 && api.send("tab", { action: "close", id: t.id });
       return b;
     })
   );
