@@ -67,3 +67,11 @@ test("whatsNew : seulement après une vraie mise à jour", () => {
   assert.equal(b.whatsNew("1.6.0", "1.6.0"), false);
   assert.equal(b.whatsNew("1.7.0", "1.6.0"), false);
 });
+
+test("restoreTabs : anciennes adresses du site converties vers le CRM", () => {
+  const SITE = "https://carthagomanagement.fr";
+  const CRM = "https://crm.carthagomanagement.fr";
+  const ok = (u) => u.startsWith(`${SITE}/`) || u.startsWith(`${CRM}/`);
+  const fix = (u) => (u.startsWith(`${SITE}/`) ? CRM + u.slice(SITE.length) : u);
+  assert.deepEqual(b.restoreTabs({ urls: [`${SITE}/moi`, `${CRM}/crm-pro`], active: 1 }, ok, fix), { urls: [`${CRM}/moi`, `${CRM}/crm-pro`], active: 1 });
+});

@@ -14,7 +14,7 @@ contextBridge.exposeInMainWorld("carthagoDesktop", {
   },
 });
 
-const LOGIN = "https://carthagomanagement.fr/login?connexion=1";
+const LOGIN = "https://crm.carthagomanagement.fr/";
 
 // Sur /login : seul le panneau « Connexion » reste, centré sur un fond uni (clair ou sombre comme Windows)
 const CSS = `

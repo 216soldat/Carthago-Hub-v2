@@ -12,8 +12,12 @@ const { pathToFileURL } = require("node:url");
 const obs = require("./obs");
 const bureau = require("./lib/bureau");
 
-const ORIGIN = "https://carthagomanagement.fr";
-const START = `${ORIGIN}/login?connexion=1`;
+// Le CRM est sur crm.carthagomanagement.fr (le site public reste sur carthagomanagement.fr et y renvoie l'équipe)
+const ORIGIN = "https://crm.carthagomanagement.fr";
+const SITE = "https://carthagomanagement.fr";
+const START = `${ORIGIN}/`;
+/** Ancienne adresse du site (liens, onglets enregistrés avant le déménagement) → même page sur le CRM */
+const toCrm = (url) => (typeof url === "string" && url.startsWith(`${SITE}/`) ? ORIGIN + url.slice(SITE.length) : url);
 const PARTITION = "persist:carthago";
 const PROTOCOL = "carthago"; // liens carthago://chemin/de/la/page
 const TB = 36; // hauteur de la barre de titre
@@ -27,7 +31,7 @@ const OFFLINE = path.join(__dirname, "offline.html");
 const OFFLINE_URL = pathToFileURL(OFFLINE).href;
 const ZOOMS = [0.5, 0.67, 0.75, 0.8, 0.9, 1, 1.1, 1.25, 1.5, 1.75, 2];
 // Raccourcis du clic droit sur l'icône de la barre des tâches (chemins du site)
-const JUMP_PAGES = [{ title: "Accueil du CRM", page: "/login?connexion=1" }];
+const JUMP_PAGES = [{ title: "Accueil du CRM", page: "/" }];
 // Actions rapides de l'icône près de l'heure (comptes de l'équipe seulement)
 const QUICK = [
   { label: "Mon espace", page: "/moi" },
@@ -81,7 +85,7 @@ function loadState() {
     return { width: 1440, height: 900, maximized: true };
   }
 }
-let lastUrl = loadState().lastUrl || null;
+let lastUrl = toCrm(loadState().lastUrl) || null;
 function rememberPage(url) {
   try {
     const u = new URL(url);
@@ -141,7 +145,8 @@ function placement(s) {
 
 const isInternal = (url) => {
   try {
-    return new URL(url).origin === ORIGIN;
+    const o = new URL(url).origin;
+    return o === ORIGIN || o === SITE;
   } catch {
     return false;
   }
@@ -324,7 +329,7 @@ function urlFromArgs(argv) {
   for (const a of argv || []) {
     let url = null;
     if (a.toLowerCase().startsWith(`${PROTOCOL}://`)) url = `${ORIGIN}/${a.slice(PROTOCOL.length + 3).replace(/^open\/?/i, "").replace(/^\/+/, "")}`;
-    else if (a.startsWith(`${ORIGIN}/`)) url = a;
+    else if (a.startsWith(`${ORIGIN}/`) || a.startsWith(`${SITE}/`)) url = toCrm(a);
     else if (a.startsWith("--page=/")) url = ORIGIN + a.slice(7);
     else if (a === "--lien-copie") url = clipboardLink();
     if (url && isInternal(url)) return url;
@@ -334,7 +339,7 @@ function urlFromArgs(argv) {
 function clipboardLink() {
   const t = clipboard.readText().trim();
   if (/\s/.test(t)) return null;
-  if (t.startsWith(`${ORIGIN}/`)) return t;
+  if (t.startsWith(`${ORIGIN}/`) || t.startsWith(`${SITE}/`)) return toCrm(t);
   if (t.toLowerCase().startsWith(`${PROTOCOL}://`)) return urlFromArgs([t]);
   return null;
 }
@@ -908,7 +913,7 @@ function createWindow({ hidden = false } = {}) {
 
   // Onglets : lien reçu au lancement, sinon ceux de la dernière fois, sinon l'accueil
   const link = urlFromArgs(process.argv);
-  const restored = bureau.restoreTabs(s.tabs, isInternal);
+  const restored = bureau.restoreTabs(s.tabs, isInternal, toCrm);
   if (!link && restored.urls.length && net.isOnline()) {
     restored.urls.forEach((u) => newTab(u, { activate: false }));
     selectTab(restored.active);

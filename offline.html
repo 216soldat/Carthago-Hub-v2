@@ -25,8 +25,8 @@
     <small id="count">Nouvel essai automatique dans 10 s</small>
   </div>
 <script>
-  const target = new URLSearchParams(location.search).get("retour") || "https://carthagomanagement.fr/login?connexion=1";
-  const safe = target.startsWith("https://carthagomanagement.fr/") ? target : "https://carthagomanagement.fr/login?connexion=1";
+  const target = new URLSearchParams(location.search).get("retour") || "https://crm.carthagomanagement.fr/";
+  const safe = target.startsWith("https://crm.carthagomanagement.fr/") || target.startsWith("https://carthagomanagement.fr/") ? target : "https://crm.carthagomanagement.fr/";
   const go = () => location.replace(safe);
   document.getElementById("retry").onclick = go;
   let n = 10;
